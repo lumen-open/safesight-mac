@@ -14,4 +14,4 @@ Sources/SafeSightMacWatcher/WatcherModels.swift: guard let data = try? Data(cont
 # The compiled models' hash list, inside the models folder.
 Sources/SafeSightMacWatcher/WatcherModels.swift: guard let text = try? String(contentsOf: folder.appendingPathComponent(compiledListName), encoding: .utf8) else {
 # The same list inside the app bundle, shown in a Testing report.
-Sources/SafeSightMacApp/TestingReportWindow.swift: let list = Bundle.main.resourceURL.flatMap { try? String(contentsOf: $0.appendingPathComponent("models/compiled.sha256"), encoding: .utf8) }
+Sources/SafeSightMacApp/TestingReportWindow.swift: let list = Bundle.main.resourceURL.flatMap { try? String(contentsOf: $0.appendingPathComponent(Identifiers.File.modelsFolder + "/" + Identifiers.File.compiledModelList), encoding: .utf8) }
