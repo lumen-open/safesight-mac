@@ -93,12 +93,13 @@ public struct PipelineTimings: Sendable, Equatable {
     public var secondChecksGivenUp = 0
     /// Model failures reported by the judge calls (counts only; their entries are covered or blurred).
     public var modelFaults = 0
-    /// Plans handed out before the final one (moved covers, cover-first blurs, fast-model blurs), with the
+    /// Plans handed out before the final one (moved covers, cover-first blurs, fast-model flags), with the
     /// time each was ready, from the start of the call.
     public var provisionalMs: [Double] = []
     /// New picture regions blurred first because judging them would overrun `COVER_GOAL`.
     public var coveredFirst = 0
-    /// Pictures the fastest model flagged, shown blurred before the full rule decided.
+    /// Pictures the fastest model flagged, shown before the full rule decided: blurred under Balanced, covered under
+    /// Either (and in single-family mode), where that flag alone covers.
     public var fastFlags = 0
     /// Changed parts blurred at once, before judging, because recent frames took longer than `COVER_GOAL` to judge.
     public var blurredAtOnce = 0

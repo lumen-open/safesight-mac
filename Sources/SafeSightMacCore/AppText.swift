@@ -60,18 +60,18 @@ public enum AppText {
     public static let howItWorksTitle = "How \(productName) works"
     /// The "How it works" screen.
     public static let howItWorksBody: [String] = [
-        "\(productName) checks what your displays show, on this Mac only. When it finds an explicit image or video, it puts a plain cover over it. Everything else keeps working: your windows, calls, music and code.",
-        "It shows every window first and checks it just after. A picture can be seen for a moment before its cover. How long is not measured; the target is under half a second.",
-        "Small pictures it is unsure about are blurred instead of covered. When it cannot check a display at all, it covers the whole display and tells you why.",
-        "It misses some pictures and wrongly covers others. How many it misses has not been measured, so no accuracy figure is given.",
-        "This build contains no networking code. It never writes what it sees to a file, a log or a crash report, keeps no list of what was covered, and tells nobody anything.",
-        "This cover-only build has no lock. You can pause or quit it at any time. The lock, with a wait you choose in advance, comes in a later version.",
+        "\(productName) looks for explicit images and video on your screen, right here on your Mac. When it finds one, it puts a plain cover over it. Everything else keeps working as usual: your windows, calls, music and code.",
+        "Each window appears first and is checked a moment later, so a picture can show briefly before its cover arrives. The aim is under half a second; how long it really takes hasn't been measured yet.",
+        "If it isn't sure about a small picture, it blurs it rather than covering it. If it can't check a display at all, it covers the whole display and tells you why.",
+        "Sometimes it will miss a picture, and sometimes it will cover something harmless. How often it misses hasn't been measured, so there's no accuracy figure here.",
+        "This build has no networking code. It never saves what it sees to a file, a log or a crash report, keeps no record of what it covered, and tells nobody anything.",
+        "This cover-only build has no lock, so you can pause or quit it whenever you like. The lock, with a wait you choose in advance, comes in a later version.",
     ]
 
     // MARK: The way out (owner, 18 November 2026)
 
-    /// Drawn on every whole-window and whole-display cover, and repeated on the repair card. Covers never take
-    /// the keyboard, so these shortcuts reach the app underneath.
+    /// Drawn on every whole-window and whole-display cover (once: the repair card leaves it to the cover below it,
+    /// and only gives it to assistive tools). Covers never take the keyboard, so these shortcuts reach the app underneath.
     public static let wayOutLine = "Press ⌘W to close this tab, or ⌘[ to go back."
     /// The shortcuts in `wayOutLine`, drawn as key caps.
     public static let wayOutKeys = ["⌘W", "⌘["]

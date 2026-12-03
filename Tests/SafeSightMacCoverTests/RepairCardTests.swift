@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The repair card repeats the way out, in plain words, and offers Pause only in the practice state.
+// The repair card leaves the drawn way out to the cover below it (so it shows once), still gives it to assistive
+// tools in plain words, and offers Pause only in the practice state.
 // Its views are built offscreen; no window is shown.
 import AppKit
 import Testing
@@ -11,11 +12,10 @@ import Testing
     func views(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(views) }
 
     @Test(arguments: [CoverTheme.light, .dark])
-    func theCardRepeatsTheKeyboardHints(_ t: CoverTheme) throws {
+    func theCardLeavesTheWayOutToTheCoverButStillSaysIt(_ t: CoverTheme) throws {
         let v = RepairCardView.make(cause: .displayChanging, pause: true, theme: t, target: nil, tryAgain: nil, pause: nil, quit: nil)
-        let hint = try #require(views(v).first { $0.accessibilityLabel() == AppText.wayOutLine } as? NSImageView)
-        #expect(hint.image != nil)
-        #expect(v.bounds.contains(hint.frame))
+        #expect(!views(v).contains { $0.accessibilityLabel() == AppText.wayOutLine }, "drawn once, on the cover below the card")
+        #expect(v.accessibilityHelp() == AppText.wayOutLine, "covers are hidden from assistive tools; the card reads it aloud")
         let texts = views(v).compactMap { ($0 as? NSTextField)?.stringValue }
         #expect(texts.contains(AppText.repairHeading))
         #expect(texts.contains(FaultCause.displayChanging.plainWords))
