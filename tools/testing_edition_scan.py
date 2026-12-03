@@ -85,11 +85,13 @@ PATH = re.compile(r'"(/(?:Library|System|usr|bin|sbin|etc|private|var|opt|Applic
 ALLOWED_LINES = {
     'if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }',
 }
-# Rules allowed in one file each: the compiled-model cache is the one place that makes and moves files, and the
-# removal the one place that deletes them (inside the container only).
+# Rules allowed in one file each: the compiled-model cache makes and moves files, the removal deletes them (inside the
+# container only), and the stall note writes one small file in the app's own folder and removes it once read.
 ALLOWED_IN = {
     "Sources/DetectorCore/CompiledModels.swift": {"make-move", "delete"},
     "Sources/SafeSightMacTestingEdition/Removal.swift": {"delete"},
+    # The stall note: the time the watchdog ended the app, in the app's own folder, read and removed at the next launch.
+    "Sources/SafeSightMacTestingEdition/StallNote.swift": {"write", "make-move", "delete"},
 }
 
 COMPILED = [(name, re.compile(QUALIFIED + r"(?:" + rx + r")")) for name, rx in RULES] + \
