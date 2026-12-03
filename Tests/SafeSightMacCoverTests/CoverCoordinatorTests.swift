@@ -28,6 +28,8 @@ import Testing
     var list: DisplayList?
     var now: TimeInterval = 100
     var state = SystemState(displaysAsleep: false, sessionOnConsole: true)
+    /// Seconds since the last keyboard, mouse or trackpad event (nil: cannot be read).
+    var secondsSinceInput: TimeInterval?
     var flushes = 0, restarts = 0, topUps = 0
     /// The generations of the last capture restart and top-up asked for: their streams' frames carry them.
     var lastRestart = 0, lastTopUp = 0
@@ -45,7 +47,8 @@ import Testing
         let presenter = RecordingPresenter(), os = FakeOS(), generations = GenerationCounter()
         os.list = l
         let c = CoverCoordinator(presenter: presenter, generations: generations, read: { _ in os.list },
-                                 flush: { os.flushes += 1 }, clock: { os.now }, state: { _ in os.state })
+                                 flush: { os.flushes += 1 }, clock: { os.now }, state: { _ in os.state },
+                                 secondsSinceInput: { os.secondsSinceInput })
         c.restartCapture = { g in os.restarts += 1; os.lastRestart = g }
         c.topUpCapture = { g in os.topUps += 1; os.lastTopUp = g }
         c.judging = { j, r in os.judged = j; os.required = r }
@@ -339,6 +342,42 @@ import Testing
         #expect(r.presenter.whole(1) != nil && r.presenter.whole(2) != nil)
         r.coordinator.deliver(.clear(a), generation: g)
         #expect(r.presenter.whole(1) != nil, "a plan from before the lock never lowers the cover")
+    }
+
+    /// An unlock notice makes the OS's state be read at once: once it says unlocked, every display is drawn covered whole
+    /// there and then, not up to a tick later with the desktop bare meanwhile. A notice the OS does not bear out (any app
+    /// can post one) draws nothing and ends nothing.
+    @Test func anUnlockNoticeDrawsEveryDisplayCoveredWholeAtOnce() {
+        let (r, g) = judgedRig([a, b])
+        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: true)
+        r.coordinator.tick()
+        let applied = r.presenter.applied.count
+        r.coordinator.lockMayHaveChanged()
+        #expect(r.presenter.applied.count == applied, "still locked: a false notice draws nothing")
+        #expect(r.coordinator.coverage.holds.contains(.locked))
+        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: false)
+        r.coordinator.lockMayHaveChanged()     // no tick
+        #expect(r.presenter.applied.count > applied, "drawn at the notice")
+        #expect(r.presenter.whole(1) != nil && r.presenter.whole(2) != nil)
+        #expect(r.coordinator.coverage.holds.isEmpty)
+        r.coordinator.deliver(.clear(a), generation: g)
+        #expect(r.presenter.whole(1) != nil, "a plan from before the lock never lowers the cover")
+    }
+
+    /// Back from another session with the lock screen long since drawn: the session's return also ends the lock hold at
+    /// once when the OS says the owner is back, so the displays are drawn covered whole there and then.
+    @Test func aSessionReturnDrawsEveryDisplayCoveredWholeAtOnce() {
+        let (r, _) = judgedRig([a, b])
+        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: false, lockScreenUp: true)
+        r.coordinator.willChange(.session)
+        #expect(r.coordinator.coverage.holds == [.session, .locked])
+        r.os.now += CoverCoordinator.lockScreenWait + 5; r.coordinator.tick()
+        let applied = r.presenter.applied.count
+        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true)
+        r.coordinator.didChange(.session)      // no tick
+        #expect(r.coordinator.coverage.holds.isEmpty)
+        #expect(r.presenter.applied.count > applied, "drawn at the return")
+        #expect(r.presenter.whole(1) != nil && r.presenter.whole(2) != nil)
     }
 
     /// The first live run: the canvas left the window list about three seconds after ⌃⌘Q, before the lock screen was

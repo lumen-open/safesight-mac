@@ -87,6 +87,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ws.addObserver(forName: back, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.watcher.resume(reason) } }
         }
+        // The screen saver and the lock, as loginwindow announces them to every app (distributed notifications, local to
+        // this Mac). They are not in the SDK and any app can post them, so each one may only cover more or ask for a
+        // check: the screen saver's start holds every display covered whole and stops capture; its stop ends that hold
+        // with every display covered until judged again; a lock or unlock notice only makes the OS's own state be read
+        // at once. A notice that never comes is covered by the quarter-second check (the lock), by any other hold's end
+        // and by the owner using the Mac again (the screen saver). Delivered immediately: never held back or coalesced.
+        let dnc = DistributedNotificationCenter.default()
+        for (name, action) in [("com.apple.screensaver.didstart", #selector(screenSaverDidStart)),
+                               ("com.apple.screensaver.didstop", #selector(screenSaverDidStop)),
+                               ("com.apple.screenIsLocked", #selector(lockMayHaveChanged)),
+                               ("com.apple.screenIsUnlocked", #selector(lockMayHaveChanged))] {
+            dnc.addObserver(self, selector: action, name: NSNotification.Name(name), object: nil, suspensionBehavior: .deliverImmediately)
+        }
         let power = PowerState { [weak self] mode in self?.watcher.setEnergy(mode) }
         power.start()
         self.power = power
@@ -96,7 +109,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startIfAllowed()
     }
 
+    // Distributed notifications come on the main thread (they are delivered through the main run loop).
+    @objc private func screenSaverDidStart(_ note: Notification) { onMain { $0.watcher.suspend(.screenSaver) } }
+    @objc private func screenSaverDidStop(_ note: Notification) { onMain { $0.watcher.resume(.screenSaver) } }
+    @objc private func lockMayHaveChanged(_ note: Notification) { onMain { $0.watcher.lockMayHaveChanged() } }
+
+    private nonisolated func onMain(_ run: @escaping @MainActor (AppDelegate) -> Void) {
+        if Thread.isMainThread { MainActor.assumeIsolated { run(self) } } else { DispatchQueue.main.async { run(self) } }
+    }
+
     func applicationWillTerminate(_ note: Notification) {
+        DistributedNotificationCenter.default().removeObserver(self)
         reconfiguration?.stop()
         watcher.stop()
     }
