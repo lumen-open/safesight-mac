@@ -89,6 +89,18 @@ import Testing
         #expect(p.dueAgain.isEmpty && next.items.isEmpty, "nothing left: \(p.dueAgain), \(next.items.map(\.rect))")
     }
 
+    /// The switch (`leavesShownWhenOutOfTime`) off: a full re-judge that runs out covers the whole call area at once, as
+    /// before this change.
+    @Test func withTheSwitchOffItIsCoveredAtOnceAsBefore() {
+        let (p, _, img0, snap) = settled()
+        p.leavesShownWhenOutOfTime = false
+        var img = img0
+        tick(&img, seed: 9)
+        let plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [clock], t: 31), snapshot: snap, now: 31)
+        #expect(plan.covers(g(dockArea), kind: .plain), "covered at once: \(plan.items.map(\.rect))")
+        #expect(p.dueAgain.isEmpty, "nothing left to judge again as it was")
+    }
+
     /// Finding D2b: a small window opens on a settled screen just as a full re-judge is due (the first change after 30 s
     /// of rest always is). Its pixels are the Dock's, so the call is over the whole display; the whole pass and the slices
     /// left unjudged covered most of the display. Only the window, the one thing new, is covered now; the slices of

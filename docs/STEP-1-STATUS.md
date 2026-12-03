@@ -136,6 +136,8 @@ Found then, and changed since (20 November): an authorization prompt (`SecurityA
 
 ## Covers under load (pull request 41)
 
+**For the founder to rule on.** When the 30-second full re-judge, or any call, has no budget left for an entry, the part of it that is unchanged and was in sight in the last plan now stays in sight for up to `JUDGING_STALL` (5 s). Meanwhile the entry is judged again at every tick, and only the rest of it is covered. Before, it was covered at once. Those pixels were judged before, but possibly only in smaller pieces, not at the whole pass's scale. The change sits behind one switch, `DisplayPipeline.leavesShownWhenOutOfTime`: set it to false to go back.
+
 When a call runs out of judgements, what it left unjudged now covers only the parts that could show anything not judged before. That means blocks that changed, were not in sight in the last plan, or are touched by a change in the window list. A part that shows exactly what was judged and shown before is judged again at a later look and stays as it was meanwhile, for at most `JUDGING_STALL`. The estimate of what one judgement costs no longer counts what each call costs whatever it judges.
 
 Measured in the simulation (`UsableCoversTests`, `SustainedChangeTests`), against main:
@@ -145,8 +147,11 @@ Measured in the simulation (`UsableCoversTests`, `SustainedChangeTests`), agains
 | Video playing: display covered on average | 0.89 | 0.65 |
 | Video playing: time with over 90% of the display covered | 82% | 0% |
 | Video playing: largest single cover | 8% (slice covers) | 29% (the video frame itself) |
+| Video playing: page's top left corner covered | 81% of the time | 0% |
 | Video stopped: settled after | 9.2 s | 15.1 s |
 | Busy page: settled after the scrolling stopped | 80.0 s | 91.8 s |
+
+The video test's bound on the largest single cover went from a quarter of the display to 1.1 times the video's area (about 32% of the display here). A frame of the video left unjudged is covered whole, at its own size, and the video is 29% of the display. The old bound measured the size of one cover, not what was hidden: main passed it while hiding most of the display under slice covers. The test now also bounds how much of the display is hidden on average, how long more than 90% of it is hidden, and how long a corner far from the video is covered. Main fails these.
 
 The trade: less of the display is hidden while a video plays and when something small changes. In exchange, the screen settles a little later after sustained change.
 

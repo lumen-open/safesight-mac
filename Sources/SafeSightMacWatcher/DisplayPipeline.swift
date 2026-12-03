@@ -648,7 +648,7 @@ public final class DisplayPipeline {
         // and that no change in the window list touches (a window that opened, closed, moved, changed or came forward) shows
         // exactly what was judged and shown before: an entry left unjudged there is judged again at a later look
         // (`dueAgain`) and shown as it was meanwhile, as a still look's parts are. Every other block it holds is covered.
-        let canKeep = judged && lastPlan.wholeDisplay == nil && (previous != nil || idle)
+        let canKeep = leavesShownWhenOutOfTime && judged && lastPlan.wholeDisplay == nil && (previous != nil || idle)
         let neverKept: [CGRect] = canKeep
             ? changedAreas + pendingBefore + lastDrawn.map(\.rect) + promptCoverFirst.values.flatMap { $0 }
                 + held.flatMap { h in [fullRect(h, snapshot, visible), h.lastGlobal].compactMap { $0 } }
@@ -1221,6 +1221,14 @@ public final class DisplayPipeline {
         }
         return out.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
     }
+
+    /// The founder's ruling point (pull request 41). When a call has no budget left for an entry, and part of that entry
+    /// shows exactly what was judged and shown before (unchanged, in sight in the last plan), that part stays in sight
+    /// while the entry is judged again at the next looks, each tick, for at most `JUDGING_STALL` (5 s); only the rest is
+    /// covered. Most often this is the 30-second full re-judge of a still window. Those pixels were judged before, but
+    /// possibly only in smaller pieces, not at the whole pass's scale. Set to false to go back to covering every entry left
+    /// unjudged at once, over all of it, as before.
+    var leavesShownWhenOutOfTime = true
 
     /// Where the window list changed between two looks (global points): the old and new bounds of every window that opened,
     /// closed, moved, changed size, layer or opacity, and of every window whose place front to back among the windows in
