@@ -34,11 +34,12 @@ public enum Notices {
         return own + upstream
     }
 
-    /// Every notice in `folder`, read as it is. Empty when there is no folder.
+    /// Every notice in `folder`, read as it is, by its path on disk. Empty when there is no folder.
     public static func read(from folder: URL?) -> [Notice] {
         guard let folder else { return [] }
         return paths(in: folder).compactMap { p in
-            (try? String(contentsOf: folder.appendingPathComponent(p), encoding: .utf8)).map { Notice(path: p, text: $0) }
+            FileManager.default.contents(atPath: folder.appendingPathComponent(p).path)
+                .flatMap { String(data: $0, encoding: .utf8) }.map { Notice(path: p, text: $0) }
         }
     }
 }
