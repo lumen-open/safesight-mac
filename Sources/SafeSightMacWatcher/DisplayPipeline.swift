@@ -658,7 +658,9 @@ public final class DisplayPipeline {
         // has had its own clean rounds of what it hides now (a change under it starts its count again): an entry left
         // unjudged adds no cover there. Without this, the pieces an entry must cover took in every cover beside them and
         // were drawn as one cover far larger than what changed.
-        let heldNow: [CGRect] = canKeep ? held.compactMap { fullRect($0, snapshot, visible) } : []
+        // Only region covers: they are drawn over all of their rectangle. A whole-window cover is not drawn over its window's
+        // control band (`WayOut.controlBand`), so what it holds there is in sight, and an entry left unjudged there is covered.
+        let heldNow: [CGRect] = canKeep ? held.filter { !$0.whole }.compactMap { fullRect($0, snapshot, visible) } : []
         func hidden(_ px: PixelRect) -> Bool {
             let g = map.toGlobal(px).insetBy(dx: 0.25, dy: 0.25)
             return heldNow.contains { $0.contains(g) }
@@ -704,11 +706,14 @@ public final class DisplayPipeline {
             return merged
         }
         /// Whether a call's entries left unjudged may leave what was judged and shown before as it was (above): never for a
-        /// window that moved, is hot or turned hot, a password prompt, a call with a model failure (a fault covers more), or
-        /// a window whose part has waited on `dueAgain` for `JUDGING_STALL` already (from then on it is covered, as before).
+        /// window that is hot or turned hot, a call with a model failure (a fault covers more), or a window whose part has
+        /// waited on `dueAgain` for `JUDGING_STALL` already (from then on it is covered, as before). A window that moved, and
+        /// a password prompt, need no rule of their own: a window that moved, opened or closed has its old and new bounds in
+        /// `windowListChanges`, so nothing in it is left as it was, and a prompt's pixels are shown only through a hole opened
+        /// after a call judged all of it, so what of it is left as it was was judged and shown before like any window's.
         func mayKeep(_ t: JudgeTarget, _ v: FrameVerdict? = nil) -> Bool {
-            canKeep && (v?.modelFaults ?? 0) == 0 && !(v?.hot ?? false) && !hot.contains(t) && !promptTargets.contains(t)
-                && !moved.contains(where: { $0.0 == t }) && now - (dueSince[t] ?? now) < Register.JUDGING_STALL
+            canKeep && (v?.modelFaults ?? 0) == 0 && !(v?.hot ?? false) && !hot.contains(t)
+                && now - (dueSince[t] ?? now) < Register.JUDGING_STALL
         }
         /// Splits a call's verdict: the entries it left unjudged are cut to what they must cover (`mustCover`); each one cut
         /// (in part or whole) is judged again at a later look, over its whole rectangle (`dueAgain`), so the same entry comes

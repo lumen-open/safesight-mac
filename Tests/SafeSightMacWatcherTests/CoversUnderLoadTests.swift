@@ -222,3 +222,108 @@ import Testing
         #expect(p.msPerJudgement > 40)
     }
 }
+
+/// Each condition under which an entry left unjudged never leaves anything as it was, tested where only it decides.
+@Suite struct CoversUnderLoadConditionTests {
+    let d = DisplayDescriptor(id: 1, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+    func g(_ r: PixelRect) -> CGRect { CGRect(x: r.x, y: r.y, width: r.w, height: r.h) }
+    let menuBar = WindowInfo(number: 2, ownerPID: 174, layer: 24, bounds: CGRect(x: 0, y: 0, width: 600, height: 30))
+    let clock = PixelRect(x: 540, y: 8, w: 40, h: 14)
+
+    /// Judges everything clean, except that while `active`, a call whose area holds one of `leave` leaves it unjudged,
+    /// and a call whose area holds `wholeOver` leaves its whole pass unjudged.
+    final class Leaves: Judging {
+        var active = false
+        var leave: [PixelRect] = []
+        var wholeOver: PixelRect?
+        func judgeArea(_ frame: RGBAImage, context: JudgeContext, within a: PixelRect, budget: Int,
+                       progress: ((JudgeProgress) -> Void)?) -> FrameVerdict {
+            var v = VerdictScript.clean(a)
+            guard active else { return v }
+            var out: [RegionVerdict] = []
+            if let w = wholeOver, a.intersection(w) == w { out.append(RegionVerdict(rect: a, display: .cover, reason: .overload, pass: .whole)) }
+            // An entry may reach past its call's area (a thin strip's whole pass is grown with the pixels around it).
+            for r in leave where a.intersection(r) != nil { out.append(RegionVerdict(rect: r, display: .contain, reason: .overload, pass: .region)) }
+            guard !out.isEmpty else { return v }
+            v.regions = out; v.overloaded = out.count; v.judgements = 0
+            return v
+        }
+        func setRule(_ rule: DetectorRule) {}
+    }
+
+    /// A screen with `windows`, judged clean at 0 s and 0.1 s.
+    func settled(_ windows: [WindowInfo]) -> (DisplayPipeline, Leaves, RGBAImage) {
+        let judge = Leaves()
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        let snap = WindowSnapshot(windows: windows, time: 0)
+        var img = Fixtures.blank(600, 400)
+        Fixtures.paint(&img, PixelRect(x: 40, y: 60, w: 300, h: 200), channel: nil, seed: 2)
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [], t: 0.1), snapshot: snap, now: 0.1)
+        return (p, judge, img)
+    }
+
+    /// A look 31 s later, when the clock ticks: a full re-judge is due.
+    func tick(_ p: DisplayPipeline, _ img: inout RGBAImage, _ windows: [WindowInfo], at t: Double = 31) -> CoverPlan {
+        Fixtures.paint(&img, clock, channel: nil, seed: UInt32(t * 10))
+        return p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [clock], t: t), snapshot: WindowSnapshot(windows: windows, time: t), now: t)
+    }
+
+    /// A whole-window cover leaves its window's control band in sight, so an entry left unjudged in the band is covered,
+    /// though the band lies inside the window's bounds (where the cover is held) and its pixels did not change. Guards the
+    /// held covers in the "never left as it was" list, and that only region covers count as hiding what is under them.
+    @Test func anEntryLeftUnjudgedInTheControlBandOfACoveredWindowIsCovered() {
+        let win = WindowInfo(number: 5, ownerPID: 500, layer: 0, bounds: CGRect(x: 100, y: 60, width: 300, height: 240))
+        let windows = [menuBar, win]
+        let (p, judge, img0) = settled(windows)
+        let t = JudgeTarget.window(number: win.number, ownerPID: win.ownerPID)
+        p.held.append(DisplayPipeline.Held(target: t, rel: .null, whole: true, kind: .plain, clean: 0, everFlagged: true))
+        var img = img0
+        // One look draws the whole-window cover, its control band left in sight.
+        var plan = tick(p, &img, windows, at: 1)
+        let band = CGRect(x: 120, y: 70, width: 60, height: 40)
+        #expect(!plan.touches(band), "the control band is in sight: \(plan.items.map(\.rect))")
+        judge.active = true
+        // An entry reaching from above the window (shown, unchanged) into its band: the band is still covered. (Under the
+        // window's whole cover only if the cover's drawn rectangles, not its bounds, decide what is hidden.)
+        judge.leave = [PixelRect(x: 120, y: 30, w: 60, h: 80)]
+        plan = tick(p, &img, windows)
+        #expect(plan.covers(band), "the entry left unjudged in the band is covered: \(plan.items.map(\.rect))")
+    }
+
+    /// Anything the last plan drew over was not in sight: an entry left unjudged there is covered, even where nothing is
+    /// held, nothing is left over and no pixel changed (an early plan's reach ahead of a scrolled cover, say).
+    @Test func whatTheLastPlanDrewOverIsNeverLeftAsItWas() {
+        let dock = WindowInfo(number: 3, ownerPID: 860, layer: 20, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let windows = [menuBar, dock]
+        let (p, judge, img0) = settled(windows)
+        let spot = CGRect(x: 420, y: 280, width: 60, height: 40)
+        p.lastDrawn.append(CoverItem(rect: spot, kind: .plain, source: .window(number: dock.number, ownerPID: dock.ownerPID)))
+        judge.active = true
+        judge.wholeOver = PixelRect(x: 0, y: 30, w: 600, h: 370)
+        var img = img0
+        let plan = tick(p, &img, windows)
+        #expect(plan.covers(spot), "covered: \(plan.items.map(\.rect))")
+        #expect(!plan.touches(CGRect(x: 60, y: 300, width: 100, height: 60)), "elsewhere as it was: \(plan.items.map(\.rect))")
+    }
+
+    /// After a plan that covered the whole display (a window above the covers), nothing was in sight: an entry left
+    /// unjudged is covered everywhere it holds, far from that window too.
+    @Test func afterAWholeDisplayCoverNothingIsLeftAsItWas() {
+        let dock = WindowInfo(number: 3, ownerPID: 860, layer: 20, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let windows = [menuBar, dock]
+        let (p, judge, img0) = settled(windows)
+        let t = JudgeTarget.window(number: dock.number, ownerPID: dock.ownerPID)
+        let flagged = CGRect(x: 40, y: 320, width: 40, height: 40)
+        p.held.append(DisplayPipeline.Held(target: t, rel: flagged, whole: false, kind: .plain, clean: 0, everFlagged: true))
+        let above = WindowInfo(number: 8, ownerPID: 800, layer: CoverLevel.canvas + 10, bounds: CGRect(x: 30, y: 310, width: 60, height: 60))
+        var img = img0
+        let whole = tick(p, &img, windows + [above], at: 1)
+        #expect(whole.wholeDisplay == .windowAboveCovers, "the whole display was covered")
+        judge.active = true
+        judge.wholeOver = PixelRect(x: 0, y: 30, w: 600, h: 370)
+        let far = CGRect(x: 420, y: 100, width: 100, height: 80)
+        let plan = tick(p, &img, windows)
+        #expect(plan.covers(far), "covered, far from the window that went: \(plan.items.map(\.rect))")
+    }
+}
