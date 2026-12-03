@@ -19,9 +19,21 @@ private let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().a
     #expect(notices.map(\.path) == Notices.paths(in: root))
     for n in notices {
         #expect(n.text == (try String(contentsOf: root.appendingPathComponent(n.path), encoding: .utf8)), "\(n.path)")
-        #expect(!n.text.isEmpty, "\(n.path)")
+        #expect(n.text?.isEmpty == false, "\(n.path)")
     }
-    #expect(notices.first?.text.contains("Apache License") == true)
+    #expect(notices.first?.text?.contains("Apache License") == true)
+}
+
+/// A file that is not UTF-8 text stays in the list, by name, with no text: nothing drops out unseen.
+@Test func anUnreadableNoticeStaysInTheList() throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent("safesightmac-notices-\(UUID().uuidString)")
+    try fm.createDirectory(at: dir.appendingPathComponent("LICENSES"), withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    #expect(fm.createFile(atPath: dir.appendingPathComponent("NOTICE").path, contents: Data("Plain text\n".utf8)))
+    #expect(fm.createFile(atPath: dir.appendingPathComponent("LICENSES/bad.txt").path, contents: Data([0xFF, 0xFE, 0xC3, 0x28])))
+    let notices = Notices.read(from: dir)
+    #expect(notices == [Notice(path: "NOTICE", text: "Plain text\n"), Notice(path: "LICENSES/bad.txt", text: nil)])
 }
 
 /// No folder, or an empty one, gives no notices (the window then says where they are).

@@ -7,8 +7,9 @@ import Foundation
 public struct Notice: Equatable, Sendable {
     /// The file's path inside the notices folder, such as "NOTICE" or "LICENSES/upstream-nsfwjs-MIT.txt".
     public let path: String
-    /// The file's text, exactly as it is.
-    public let text: String
+    /// The file's text, exactly as it is; nil when the file could not be read as text. The page then still names
+    /// the file and says so (AppText.noticeUnreadable), so no notice drops out of the list unseen.
+    public let text: String?
 }
 
 public enum Notices {
@@ -34,12 +35,13 @@ public enum Notices {
         return own + upstream
     }
 
-    /// Every notice in `folder`, read as it is, by its path on disk. Empty when there is no folder.
+    /// Every notice in `folder`, read as it is, by its path on disk. Empty when there is no folder. A file that cannot be
+    /// read as UTF-8 text stays in the list, with no text.
     public static func read(from folder: URL?) -> [Notice] {
         guard let folder else { return [] }
-        return paths(in: folder).compactMap { p in
-            FileManager.default.contents(atPath: folder.appendingPathComponent(p).path)
-                .flatMap { String(data: $0, encoding: .utf8) }.map { Notice(path: p, text: $0) }
+        return paths(in: folder).map { p in
+            Notice(path: p, text: FileManager.default.contents(atPath: folder.appendingPathComponent(p).path)
+                .flatMap { String(data: $0, encoding: .utf8) })
         }
     }
 }

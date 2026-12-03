@@ -19,7 +19,14 @@ import Testing
         #expect(all.first?.stringValue == AppText.acknowledgementsIntro)
         #expect(all.filter { $0.tag == AcknowledgementsView.headingTag }.map(\.stringValue) == notices.map(\.path))
         #expect(all.filter { $0.tag == AcknowledgementsView.bodyTag }.map(\.stringValue)
-                == notices.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) })
+                == notices.map { $0.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? AppText.noticeUnreadable })
+    }
+
+    /// A notice that could not be read keeps its heading, with a plain line saying so.
+    @Test func anUnreadableNoticeIsNamedAndSaysSo() {
+        let all = labels(AcknowledgementsView.make(notices: [Notice(path: "LICENSES/x.txt", text: nil)]))
+        #expect(all.filter { $0.tag == AcknowledgementsView.headingTag }.map(\.stringValue) == ["LICENSES/x.txt"])
+        #expect(all.filter { $0.tag == AcknowledgementsView.bodyTag }.map(\.stringValue) == [AppText.noticeUnreadable])
     }
 
     /// With no notices, the page says where they are and shows nothing else.

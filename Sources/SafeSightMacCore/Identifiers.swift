@@ -8,6 +8,10 @@
 // inside data (`SSMK`, `SM`, `kestrel-*`), which identify file and wire formats, not the brand. Apple's own names
 // (com.apple.*) stay where they are used.
 //
+// A name only one build flavour uses sits under that flavour's compile condition, so it never reaches another flavour's
+// binary. The Testing edition's own names are in its own module (TestingIdentifiers), which only the Testing app
+// links; that module is compiled in every flavour, so its names cannot hang on SAFESIGHTMAC_TESTING here.
+//
 // A test keeps every value here exactly as it was before it moved: changing one is a deliberate, reviewed change.
 
 public enum Identifiers {
@@ -21,8 +25,10 @@ public enum Identifiers {
         public static let lab = "SAFESIGHTMAC_LAB"
         /// The Testing edition (`SAFESIGHTMAC_TESTING=1`).
         public static let testing = "SAFESIGHTMAC_TESTING"
+        #if SAFESIGHTMAC_LAB
         /// Lab builds only: another models folder.
         public static let models = "SAFESIGHTMAC_MODELS"
+        #endif
         /// `overlays` selects the pivot cover form; the canvas is the default.
         public static let coverForm = "SAFESIGHTMAC_COVER_FORM"
     }
@@ -42,8 +48,9 @@ public enum Identifiers {
         public static let judge = "safesightmac.judge"
         /// Followed by the display's ID.
         public static let capturePrefix = "safesightmac.capture."
+        #if SAFESIGHTMAC_LAB
         public static let labLog = "safesightmac.lab.log"
-        public static let testingWatchdog = "safesightmac.testing.watchdog"
+        #endif
     }
 
     /// Keys in the app's own settings (UserDefaults).
@@ -58,6 +65,12 @@ public enum Identifiers {
     public enum File {
         /// The models folder inside the app's Resources.
         public static let modelsFolder = "models"
+        /// The list of the compiled models' hashes, inside the models folder (written by tools/make-app.sh).
+        public static let compiledModelList = "compiled.sha256"
+        #if SAFESIGHTMAC_LAB
+        /// Lab builds only: the models folder in the working folder, when the app has none.
+        public static let labLocalModels = "models/local"
+        #endif
         /// The licence notices folder inside the app's Resources (copied there by tools/make-app.sh).
         public static let noticesFolder = "notices"
         #if SAFESIGHTMAC_LAB

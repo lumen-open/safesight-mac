@@ -59,6 +59,7 @@ public enum AppText {
     /// (a build run straight from the package, not assembled by tools/make-app.sh).
     public static let acknowledgementsTitle = "Acknowledgements"
     public static let acknowledgementsIntro = "\(productName) is free, open-source software under the Apache License 2.0. Its notice and licence, and the licences of the work it includes, follow in full."
+    public static let noticeUnreadable = "This file could not be read. Its text is in the same file in the source code."
     public static let acknowledgementsMissing = "This copy holds no licence notices. They are in the NOTICE file and the LICENSES folder of the source code."
     public static let quit = "Quit \(productName)"
 
@@ -194,7 +195,7 @@ public enum AppText {
         [honestPromise, practiceTitle, practiceDetail, notPracticeTitle, keeperFoundDetail, practiceUnknownDetail, statusOn,
          statusNeedsPermission, needsPermissionDetail, grantPermission, permissionSteps, statusPaused, statusStarting, statusFault, statusModelsMissing,
          modeHeader, modeBalanced, modeEither, modeSentence, strictCoverMode, pauseFor15, pauseFor60, resume, howItWorks, quit,
-         howItWorksTitle, acknowledgements, acknowledgementsTitle, acknowledgementsIntro, acknowledgementsMissing, wayOutLine, repairHeading, repairDetail, repairTryAgain, repairPause, repairQuit]
+         howItWorksTitle, acknowledgements, acknowledgementsTitle, acknowledgementsIntro, acknowledgementsMissing, noticeUnreadable, wayOutLine, repairHeading, repairDetail, repairTryAgain, repairPause, repairQuit]
             + howItWorksBody + testingAll
     }
 }

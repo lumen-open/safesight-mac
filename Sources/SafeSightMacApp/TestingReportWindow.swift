@@ -77,7 +77,7 @@ final class TestingReportWindow: NSObject, NSTextFieldDelegate {
         }
         let exe = Bundle.main.executablePath.flatMap { FileManager.default.contents(atPath: $0) }
         let exeSHA = exe.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } ?? "unknown"
-        let list = Bundle.main.resourceURL.flatMap { try? String(contentsOf: $0.appendingPathComponent("models/compiled.sha256"), encoding: .utf8) }
+        let list = Bundle.main.resourceURL.flatMap { try? String(contentsOf: $0.appendingPathComponent(Identifiers.File.modelsFolder + "/" + Identifiers.File.compiledModelList), encoding: .utf8) }
         let stamp = list?.split(separator: "\n").first.map { String($0.dropFirst("# from ".count)) } ?? "not compiled"
         return TestingFacts(macModel: TestingFacts.macModel(), macOS: ProcessInfo.processInfo.operatingSystemVersionString,
                             edition: BuildInfo.edition.rawValue, version: BuildInfo.version, executableSHA: exeSHA,

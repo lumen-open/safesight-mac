@@ -84,7 +84,7 @@ public final class StallWatchdog: @unchecked Sendable {
     private let activity: CoverActivity
     private let action: @Sendable () -> Void
     private var timer: DispatchSourceTimer?
-    private let queue = DispatchQueue(label: Identifiers.Queue.testingWatchdog, qos: .userInteractive)
+    private let queue = DispatchQueue(label: TestingIdentifiers.watchdogQueue, qos: .userInteractive)
 
     /// `ask` runs a block on the main thread (the main queue; a stand-in in tests). `activity` is held while a cover is
     /// up. `action` runs on the watchdog's own queue, never the main thread.

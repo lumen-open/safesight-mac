@@ -126,7 +126,7 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
         #if SAFESIGHTMAC_LAB && !SAFESIGHTMAC_TESTING
         if let p = ProcessInfo.processInfo.environment[Identifiers.Switch.models] { return URL(fileURLWithPath: p) }
         if FileManager.default.fileExists(atPath: inside.path) { return inside }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("models/local")
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(Identifiers.File.labLocalModels)
         #else
         return inside
         #endif

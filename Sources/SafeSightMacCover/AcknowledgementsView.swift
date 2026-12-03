@@ -32,8 +32,10 @@ public enum AcknowledgementsView {
                                         lineHeight: 1.1, kern: CoverTheme.headingKern(15))
             h.tag = headingTag
             add(h, after: 8)
-            let b = HowItWorksView.text(n.text.trimmingCharacters(in: .whitespacesAndNewlines), font: mono, color: \.muted,
-                                        width: inner, lineHeight: 1.1)
+            let b = n.text.map {
+                HowItWorksView.text($0.trimmingCharacters(in: .whitespacesAndNewlines), font: mono, color: \.muted,
+                                    width: inner, lineHeight: 1.1)
+            } ?? HowItWorksView.text(AppText.noticeUnreadable, font: CoverTheme.body(13), color: \.muted, width: inner)
             b.tag = bodyTag
             add(b, after: 24)
         }
