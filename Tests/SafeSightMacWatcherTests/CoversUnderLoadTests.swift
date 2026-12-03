@@ -532,6 +532,32 @@ import Testing
         #expect(!p.dueAgain.contains { $0.intersects(c.g(entry).insetBy(dx: 1, dy: 1)) }, "not judged again as it was: \(p.dueAgain)")
     }
 
+    /// Blocks that must be covered and touch (an L of three, and two touching only at a corner) but whose bounding box is
+    /// larger than they are: what is covered is exactly those blocks, not the box around them. (Changed areas a frame reports
+    /// are merged into boxes before this, by `DirtyRegions.prepare`; here the blocks are ones the last plan drew over, which
+    /// are not.)
+    @Test func touchingBlocksCoverOnlyThemselves() {
+        let l = [PixelRect(x: 96, y: 96, w: 32, h: 32), PixelRect(x: 128, y: 96, w: 32, h: 32), PixelRect(x: 96, y: 128, w: 32, h: 32)]
+        let diagonal = [PixelRect(x: 224, y: 160, w: 32, h: 32), PixelRect(x: 256, y: 192, w: 32, h: 32)]
+        for blocks in [l, diagonal] {
+            // The join alone.
+            let joined = DisplayPipeline.coalesce(blocks)
+            #expect(joined.reduce(0) { $0 + $1.area } == blocks.count * 32 * 32, "joined without added area: \(joined)")
+            // Through a look.
+            let windows = [c.menuBar, WindowInfo(number: 3, ownerPID: 860, layer: 20, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))]
+            let (p, judge, img0) = c.settled(windows)
+            var img = img0
+            let t = JudgeTarget.window(number: 3, ownerPID: 860)
+            p.lastDrawn += blocks.map { CoverItem(rect: c.g($0), kind: .plain, source: t) }
+            judge.active = true
+            judge.leave = [PixelRect(x: 64, y: 64, w: 256, h: 192)]
+            _ = c.tick(p, &img, windows)   // a full re-judge: the Dock's call reaches the entry
+            let made = p.held.filter { $0.fromOverload }.map(\.rel)
+            let area = made.reduce(CGFloat(0)) { $0 + $1.width * $1.height }
+            #expect(abs(area - CGFloat(blocks.count * 32 * 32)) < 1, "covered exactly those blocks: \(made) (\(area))")
+        }
+    }
+
     /// Two changed blocks at opposite corners of one entry left unjudged, the rest of it unchanged and in sight: what is
     /// covered of it is exactly the two blocks, not the box around them.
     @Test func twoBlocksAtOppositeCornersOfAnEntryCoverOnlyThemselves() {
