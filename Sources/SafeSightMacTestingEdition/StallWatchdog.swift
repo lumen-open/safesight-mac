@@ -202,7 +202,7 @@ public enum StallNote {
     /// The time in the note, if one was left; the note is removed. At launch.
     public static func take(in folder: URL = folder()) -> Date? {
         let url = folder.appendingPathComponent(fileName)
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let data = FileManager.default.contents(atPath: url.path) else { return nil }
         try? FileManager.default.removeItem(at: url)
         let text = String(decoding: data.prefix(64), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return ISO8601DateFormatter().date(from: text)
