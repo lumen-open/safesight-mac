@@ -75,11 +75,10 @@ final class TestingEditionApp {
         endedItselfAt = StallNote.take()
         // Opened now, so the end needs only one plain write (StallNote.Pen).
         let pen = StallNote.open()
-        let dog = StallWatchdog {
-            // The time for the next launch, then the end, with a backstop that ends the app even if the note hangs.
-            // Covers go with the app.
-            StallExit.end(leave: { pen?.leave() }, exit: { _exit(0) })
-        }
+        // Made now, with its backstop thread already waiting: the end only wakes it, leaves the time for the next launch
+        // and ends the app, even if the note hangs. Covers go with the app.
+        let ending = StallExit(leave: { pen?.leave() }, exit: { _exit(0) })
+        let dog = StallWatchdog { ending.end() }
         dog.start()
         stallWatchdog = dog
         watcher.onCoversShown = { [weak dog] shown in dog?.setCoverShown(shown) }

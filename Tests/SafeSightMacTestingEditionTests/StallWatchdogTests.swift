@@ -283,35 +283,53 @@ import SafeSightMacCore
         #expect(StallNote.folder().lastPathComponent == AppText.productName)
     }
 
-    final class Ended: @unchecked Sendable {
-        let lock = NSLock()
-        var count = 0
-        let done = DispatchSemaphore(value: 0)
-        func end() { lock.withLock { count += 1 }; done.signal() }
-    }
-
-    // The end is certain: a note that never finishes being written does not stop the app ending; the backstop, on a
-    // thread of its own, ends it.
-    @Test func aNoteThatHangsDoesNotStopTheEnd() {
-        let ended = Ended(), stuck = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            StallExit.end(leave: { stuck.wait() }, exit: { ended.end() }, after: 0.05)
+    // Only a plausible time is shown: a write cut off part-way, or a time far ahead, says nothing.
+    @Test func aCutOffOrImplausibleNoteSaysNothing() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("stallnote-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let now = Date(timeIntervalSince1970: 1_795_000_000)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for text in ["17950", "1795000", "0", "-5", "abc", "1795200000"] {
+            try Data((text + "\n").utf8).write(to: folder.appendingPathComponent(StallNote.fileName))
+            #expect(StallNote.take(in: folder, now: now) == nil, "\(text)")
         }
-        #expect(ended.done.wait(timeout: .now() + 5) == .success, "ended although the note hung")
-        stuck.signal()
+        try Data("1794999000\n".utf8).write(to: folder.appendingPathComponent(StallNote.fileName))
+        #expect(StallNote.take(in: folder, now: now) == Date(timeIntervalSince1970: 1_794_999_000))
     }
 
     final class Steps: @unchecked Sendable {
         let lock = NSLock()
         var steps: [String] = []
-        func add(_ s: String) { lock.withLock { steps.append(s) } }
+        let ended = DispatchSemaphore(value: 0)
+        var threads = 0
+        func add(_ s: String) { lock.withLock { steps.append(s) }; if s == "end" { ended.signal() } }
         var all: [String] { lock.withLock { steps } }
+        func madeThread() { lock.withLock { threads += 1 } }
+        var made: Int { lock.withLock { threads } }
+    }
+
+    // The backstop's thread is made at launch; the end makes none. A note that never finishes being written does not
+    // stop the end: the backstop, already waiting, ends the app after the default delay (half a second at most).
+    @Test func theEndMakesNothingAndANoteThatHangsDoesNotStopIt() {
+        #expect(StallExit.backstop <= 0.5)
+        let steps = Steps(), stuck = DispatchSemaphore(value: 0)
+        let ending = StallExit(leave: { stuck.wait() }, exit: { steps.add("end") }, startThread: { block in
+            steps.madeThread()
+            let t = Thread(block: block); t.start()
+        })
+        #expect(steps.made == 1, "made at launch")
+        // On a thread of its own, as on the watchdog's queue: a shared queue busy with other tests could start it late.
+        Thread { ending.end() }.start()
+        #expect(steps.ended.wait(timeout: .now() + 5) == .success, "ended although the note hung")
+        #expect(steps.made == 1, "no thread made at the end")
+        stuck.signal()
     }
 
     // In the usual case the note is left first, then the app ends at once, without waiting for the backstop.
     @Test func theNoteIsLeftBeforeTheEnd() {
         let steps = Steps()
-        StallExit.end(leave: { steps.add("note") }, exit: { steps.add("end") }, after: 5)
+        let ending = StallExit(leave: { steps.add("note") }, exit: { steps.add("end") }, after: 5)
+        ending.end()
         #expect(steps.all == ["note", "end"])
     }
 }

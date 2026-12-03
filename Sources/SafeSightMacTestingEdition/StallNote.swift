@@ -5,8 +5,8 @@
 // allows writing, making the folder and removing only in this file.
 //
 // The end must be certain: the file is opened at launch, and at the end only the seconds since 1970 are written into it
-// with one `pwrite`, nothing from Foundation, no allocation and no lock (`Pen.leave`). `StallExit` also arms a
-// backstop that ends the app on its own thread even if that write never returns.
+// with one `pwrite`, nothing from Foundation, no allocation and no lock (`Pen.leave`). `StallExit` starts a backstop
+// thread at launch that, once woken at the end, ends the app on its own even if that write never returns.
 import Darwin
 import Foundation
 import SafeSightMacCore
@@ -22,12 +22,14 @@ public enum StallNote {
 
     /// At launch: the time the last run ended itself, if it did; the file is removed. An empty file (a run that ended
     /// some other way) says nothing.
-    public static func take(in folder: URL = folder()) -> Date? {
+    public static func take(in folder: URL = folder(), now: Date = Date()) -> Date? {
         let url = folder.appendingPathComponent(fileName)
         guard let data = FileManager.default.contents(atPath: url.path) else { return nil }
         try? FileManager.default.removeItem(at: url)
         let text = String(decoding: data.prefix(32), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let seconds = Int(text), seconds > 0 else { return nil }
+        // Only a plausible time: after 2020, and not more than a day ahead. A write cut off part-way leaves too few digits.
+        guard let seconds = Int(text), seconds > 1_600_000_000, TimeInterval(seconds) <= now.timeIntervalSince1970 + 86_400
+        else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(seconds))
     }
 
@@ -57,19 +59,37 @@ public enum StallNote {
     }
 }
 
-/// How the watchdog ends the app: a backstop is armed first, on a thread of its own, to end the app after `backstop`
-/// seconds whatever happens; then the note is left and the app ends. If leaving the note hangs (a stalled disk), the
-/// backstop still ends it.
-public enum StallExit {
+/// How the watchdog ends the app. Made at launch: the backstop's thread is started then and waits. At the end, `end`
+/// only wakes it (a semaphore signal: nothing is made, nothing allocated), leaves the note with one `pwrite`, and ends
+/// the app. If leaving the note hangs (a stalled disk), the backstop ends the app `after` seconds later. Nothing on the
+/// end path waits for a lock the stuck main thread could hold.
+public final class StallExit: @unchecked Sendable {
     public static let backstop: TimeInterval = 0.5
+    private let gate = DispatchSemaphore(value: 0)
+    private let leave: @Sendable () -> Void
+    private let exit: @Sendable () -> Void
 
-    public static func end(leave: @Sendable () -> Void, exit: @escaping @Sendable () -> Void, after: TimeInterval = backstop) {
-        let t = Thread {
-            Thread.sleep(forTimeInterval: after)
+    /// `startThread` starts a thread running its block (a stand-in in tests); it is used here, at launch, only.
+    public init(leave: @escaping @Sendable () -> Void, exit: @escaping @Sendable () -> Void, after: TimeInterval = backstop,
+                startThread: (@escaping @Sendable () -> Void) -> Void = { block in
+                    let t = Thread(block: block)
+                    t.qualityOfService = .userInteractive
+                    t.start()
+                }) {
+        self.leave = leave
+        self.exit = exit
+        let gate = gate
+        let micros = useconds_t(max(0, after) * 1_000_000)
+        startThread {
+            gate.wait()
+            usleep(micros)
             exit()
         }
-        t.qualityOfService = .userInteractive
-        t.start()
+    }
+
+    /// The end: wake the backstop, leave the note, end the app.
+    public func end() {
+        gate.signal()
         leave()
         exit()
     }
