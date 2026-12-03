@@ -327,3 +327,65 @@ import Testing
         #expect(plan.covers(far), "covered, far from the window that went: \(plan.items.map(\.rect))")
     }
 }
+
+/// A call's own cost (the finder over a full window's change, about 150 to 220 ms) no longer counts in what one judgement
+/// costs, so a call may run past the time limit by that cost. New pixels are still blurred first as soon as the finder
+/// has found them, before any judging, as before.
+@Suite struct OverheadAndCoverFirstTests {
+    let d = DisplayDescriptor(id: 1, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+
+    /// Spends `overheadMs` (the finder) before saying what it found, then 10 ms a judgement; every picture is clean.
+    final class Slow: Judging {
+        var clockNs: UInt64 = 1_000_000_000
+        let overheadMs: Double
+        let reportsOverhead: Bool
+        var pictures: [PixelRect] = []
+        init(overheadMs: Double, reportsOverhead: Bool) { self.overheadMs = overheadMs; self.reportsOverhead = reportsOverhead }
+        func judgeArea(_ frame: RGBAImage, context: JudgeContext, within a: PixelRect, budget: Int,
+                       progress: ((JudgeProgress) -> Void)?) -> FrameVerdict {
+            clockNs += UInt64(overheadMs * 1_000_000)
+            let inside = pictures.filter { a.intersection($0) == $0 }
+            progress?(.found(pending: inside, coveredByCache: [], estimatedMs: Double(inside.count) * 20))
+            let n = min(budget, inside.count * 2)
+            clockNs += UInt64(Double(n) * 10 * 1_000_000)
+            var v = VerdictScript.clean(a)
+            v.regions += inside.map { RegionVerdict(rect: $0, display: .clear, reason: .judgedClean, pass: .region) }
+            v.judgements = max(1, n)
+            v.overheadMs = reportsOverhead ? overheadMs : 0
+            return v
+        }
+        func setRule(_ rule: DetectorRule) {}
+    }
+
+    /// When, from the start of the look, the first plan covering `pic` was handed out (milliseconds of the judge's clock).
+    func firstBlur(reportsOverhead: Bool) -> [Double] {
+        let judge = Slow(overheadMs: 300, reportsOverhead: reportsOverhead)
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: 250)
+        p.clock = { [unowned judge] in judge.clockNs }
+        let snap = Fixtures.oneWindow(d.bounds)
+        var img = Fixtures.blank(600, 400)
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        var out: [Double] = []
+        for k in 1...4 {
+            let pic = PixelRect(x: 40 + 120 * k, y: 100, w: 80, h: 80)
+            Fixtures.paint(&img, pic, channel: nil, seed: UInt32(20 + k))
+            judge.pictures = [pic]
+            let start = judge.clockNs
+            var at: Double?
+            let g = CGRect(x: pic.x, y: pic.y, width: pic.w, height: pic.h)
+            _ = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [pic], t: Double(k)), snapshot: snap, now: Double(k)) { plan in
+                if at == nil, plan.covers(g) { at = Double(judge.clockNs - start) / 1_000_000 }
+            }
+            out.append(at ?? .infinity)
+        }
+        return out
+    }
+
+    @Test func newPicturesAreBlurredAsSoonAsFoundWhateverACallCosts() {
+        let honest = firstBlur(reportsOverhead: true)
+        let before = firstBlur(reportsOverhead: false)
+        #expect(honest.allSatisfy { $0 <= 300 + 1 }, "blurred as soon as found, before judging: \(honest) ms")
+        #expect(honest.allSatisfy { $0 <= Register.TIME_TO_COVER * 1000 }, "within TIME_TO_COVER: \(honest)")
+        #expect(zip(honest, before).allSatisfy { $0 <= $1 }, "no later than with the call's cost counted in: \(honest) against \(before)")
+    }
+}
