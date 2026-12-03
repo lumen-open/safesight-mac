@@ -134,6 +134,25 @@ What changed is now read from the pixels: the capture compares each complete fra
 
 Found then, and changed since (20 November): an authorization prompt (`SecurityAgent`) is drawn at level 1000, under the covers' level, so while a display was covered it was hidden until judged (it is now left clear: [ARCHITECTURE.md](../ARCHITECTURE.md), "Two narrow exceptions"); ⌃⌥⌘Q was reported as not registered in that run (the lab log's report read the shortcut once, before it was registered: [TESTING-EDITION.md](TESTING-EDITION.md), "After the first live runs"). Found and not changed: the repair card stays ordered in, under the lock screen, while the screen is locked; capture keeps running (and comparing frames) at the lock screen.
 
+## Covers under load (pull request 41)
+
+When a call runs out of judgements, what it left unjudged now covers only the parts that could show anything not judged before. That means blocks that changed, were not in sight in the last plan, or are touched by a change in the window list. A part that shows exactly what was judged and shown before is judged again at a later look and stays as it was meanwhile, for at most `JUDGING_STALL`. The estimate of what one judgement costs no longer counts what each call costs whatever it judges.
+
+Measured in the simulation (`UsableCoversTests`, `SustainedChangeTests`), against main:
+
+| | main | now |
+|---|---|---|
+| Video playing: display covered on average | 0.89 | 0.65 |
+| Video playing: time with over 90% of the display covered | 82% | 0% |
+| Video playing: largest single cover | 8% (slice covers) | 29% (the video frame itself) |
+| Video stopped: settled after | 9.2 s | 15.1 s |
+| Busy page: settled after the scrolling stopped | 80.0 s | 91.8 s |
+
+The trade: less of the display is hidden while a video plays and when something small changes. In exchange, the screen settles a little later after sustained change.
+
+- **Busy page.** The extra time comes from the honest cost estimate. With it alone, the page settles at 90.5 s, and the same 3,430 judgements are spent more slowly: about 10.7 a look instead of 13.3, and the bucket still holds about 200 when the page settles instead of about 5. The cover re-checks are not the cause: sizing them by the old estimate changes nothing. Sizing the parts left for later and the background clean checks by the old estimate brings the page back to 80 s, but only without holding back. With holding back, the smaller calls leave the held-back entries over again and again (4,846 judgements instead of 3,522) and the page takes 125.6 s. So that sizing was not kept.
+- **Video stopped.** On main, the video's area is hidden under many slice covers, each needing only its own few entries for a clean round. Here it is one cover the size of the video, whose rounds need every entry under it judged clean. This is the likely cause of the slower settling, not traced further.
+
 ## What is tested, and how
 
 Commands, all run before the final commit. `MODELS_DIR` is a folder holding the three converted Core ML model packages that match `models/watcher-models.sha256`, and `LAB` is the project's detector lab. The lab is a separate repository that isn't public yet: it converts the pinned upstream models (which `tools/models/fetch_upstream.py` downloads, checking every byte) to Core ML, and holds the harmless test screens. Until it is published, the commands that name `MODELS_DIR` or `LAB` can't be rerun from this repository alone; their results are in `results/`.

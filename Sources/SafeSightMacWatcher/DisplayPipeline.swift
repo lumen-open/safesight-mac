@@ -654,6 +654,15 @@ public final class DisplayPipeline {
                 + held.flatMap { h in [fullRect(h, snapshot, visible), h.lastGlobal].compactMap { $0 } }
                 + Self.windowListChanges(windowsHere, before: lastWindows)
             : []
+        // Covers held now (where they stand). A block wholly under one is hidden already, and stays hidden until that cover
+        // has had its own clean rounds of what it hides now (a change under it starts its count again): an entry left
+        // unjudged adds no cover there. Without this, the pieces an entry must cover took in every cover beside them and
+        // were drawn as one cover far larger than what changed.
+        let heldNow: [CGRect] = canKeep ? held.compactMap { fullRect($0, snapshot, visible) } : []
+        func hidden(_ px: PixelRect) -> Bool {
+            let g = map.toGlobal(px).insetBy(dx: 0.25, dy: 0.25)
+            return heldNow.contains { $0.contains(g) }
+        }
         let blockSide = DirtyRegions.block
         let blockCols = (img.width + blockSide - 1) / blockSide
         var blockKept: [Int: Bool] = [:]
@@ -679,15 +688,20 @@ public final class DisplayPipeline {
         func mustCover(_ r: PixelRect) -> [PixelRect] {
             guard canKeep, let c = r.clamped(width: img.width, height: img.height), c.w > 0, c.h > 0 else { return [r] }
             var out: [PixelRect] = []
+            var keptAny = false
             for by in (c.y / blockSide)...((c.maxY - 1) / blockSide) {
-                for bx in (c.x / blockSide)...((c.maxX - 1) / blockSide) where !keeps(bx, by, within: c) {
-                    if let piece = PixelRect(x: bx * blockSide, y: by * blockSide, w: blockSide, h: blockSide).intersection(c) { out.append(piece) }
+                for bx in (c.x / blockSide)...((c.maxX - 1) / blockSide) {
+                    if keeps(bx, by, within: c) { keptAny = true; continue }
+                    if let piece = PixelRect(x: bx * blockSide, y: by * blockSide, w: blockSide, h: blockSide).intersection(c), !hidden(piece) { out.append(piece) }
                 }
             }
+            // Nothing of it is in sight as judged before: it is left unjudged as before (covered where it is not hidden
+            // already, and judged again as work left over), not judged again later in place of a cover that hides nothing.
+            if !keptAny { return [r] }
             if out.isEmpty { return [] }
-            let merged = DirtyRegions.prepare(out, width: img.width, height: img.height).compactMap { $0.intersection(r) }
+            let merged = Self.coalesce(out)
             // The whole of it, when that is what is left (or the clamping lost something): never less than what it must cover.
-            return merged.count == 1 && merged[0] == c ? [r] : merged
+            return merged
         }
         /// Whether a call's entries left unjudged may leave what was judged and shown before as it was (above): never for a
         /// window that moved, is hot or turned hot, a password prompt, a call with a model failure (a fault covers more), or
@@ -1178,6 +1192,29 @@ public final class DisplayPipeline {
         lastPlan = withPromptHoles(lastBase!, snapshot)
         lastAbove = lastPlan.wholeDisplay == .windowAboveCovers ? windowAbove(items, snapshot) : nil
         return lastPlan
+    }
+
+    /// Rectangles (pieces of a block grid, in rows) joined without covering anything they do not: pieces side by side in a
+    /// row become one, and runs of the same width straight above each other become one. Merging by bounding boxes of
+    /// pieces that touch (`DirtyRegions.prepare`) grew a cover from a video and the covers beside it to most of the display.
+    static func coalesce(_ pieces: [PixelRect]) -> [PixelRect] {
+        var runs: [PixelRect] = []
+        for p in pieces.sorted(by: { ($0.y, $0.x) < ($1.y, $1.x) }) {
+            if var last = runs.last, last.y == p.y, last.h == p.h, last.maxX == p.x {
+                last.w += p.w; runs[runs.count - 1] = last
+            } else {
+                runs.append(p)
+            }
+        }
+        var out: [PixelRect] = []
+        for r in runs.sorted(by: { ($0.x, $0.w, $0.y) < ($1.x, $1.w, $1.y) }) {
+            if var last = out.last, last.x == r.x, last.w == r.w, last.maxY == r.y {
+                last.h += r.h; out[out.count - 1] = last
+            } else {
+                out.append(r)
+            }
+        }
+        return out.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
     }
 
     /// Where the window list changed between two looks (global points): the old and new bounds of every window that opened,
