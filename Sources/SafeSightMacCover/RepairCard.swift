@@ -9,7 +9,8 @@
 //
 // It sits on a display that is covered whole, never on one the owner is working on: with a third display
 // covered for good (DISPLAYS_MAX is 2), a card in the middle of the main display would never go away (found in
-// the Testing edition's safety pass). In the Testing edition it also carries the edition's line, with ⌃⌥⌘Q.
+// the Testing edition's safety pass). In the Testing edition it reads the edition's line aloud too; the cover below
+// draws it.
 import AppKit
 import SafeSightMacCore
 import SafeSightMacWatcher
@@ -29,7 +30,7 @@ public final class RepairCard {
     private var actions: Actions?
     private var shown: (cause: FaultCause, pause: Bool, dark: Bool, notice: CoverNotice?)?
     private var placedOn: UInt32?
-    /// The Testing edition's line, under the divider; nil in the release edition.
+    /// The Testing edition's line, read aloud by the card (the cover below draws it); nil in the release edition.
     public var notice: CoverNotice?
     public init() {}
 
@@ -185,27 +186,12 @@ public enum RepairCardView {
 
         card.divider = y
         y += 1 + 18
-        // The way out is not drawn here: the whole-display cover under the card already shows it, just below the
-        // card (WayOutPlacement.belowCard), so it appears once. Covers are hidden from assistive tools, so the card
-        // still carries the plain sentence for them to read aloud.
-        card.setAccessibilityHelp(AppText.wayOutLine)
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
-
-        // The Testing edition's line, under the divider, drawn like the lines on the covers. Read aloud as its sentence.
-        if case let .testing(shortcut)? = notice {
-            let which = WayOutArt.Line.testing(shortcut: shortcut)
-            let regular = WayOutArt.lineImage(.regular, theme: t, scale: scale, line: which)
-            let fits = regular.map { $0.1.width <= inner } ?? false
-            if let (img, size) = fits ? regular : WayOutArt.lineImage(.compact, theme: t, scale: scale, line: which) {
-                let top = y
-                let line = NSImageView(frame: CGRect(x: pad, y: top, width: min(size.width, inner), height: size.height))
-                line.image = NSImage(cgImage: img, size: size)
-                line.imageScaling = .scaleProportionallyDown
-                line.setAccessibilityLabel(which.text)
-                card.addSubview(line)
-                y = top + size.height + 22
-            }
-        }
+        // Neither the way out nor the Testing edition's line is drawn here: the whole-display cover under the card
+        // already shows both, just below the card (WayOutPlacement.belowCard), so each appears once. Covers are hidden
+        // from assistive tools, so the card still carries the plain sentences for them to read aloud.
+        var spoken = [AppText.wayOutLine]
+        if case let .testing(shortcut)? = notice { spoken.append(AppText.testingLine(shortcut: shortcut)) }
+        card.setAccessibilityHelp(spoken.joined(separator: " "))
 
         // Buttons, right-aligned: Quit, Pause (practice state only), Try again. Native push buttons; Try again
         // is malachite with its own ink.
