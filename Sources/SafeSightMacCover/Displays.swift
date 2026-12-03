@@ -71,6 +71,14 @@ public struct SystemState: Equatable, Sendable {
         return s
     }
 
+    /// Seconds since the last keyboard, mouse or trackpad event in this session (CoreGraphics' combined session state;
+    /// no event's content is read). Nil when it cannot be read.
+    public static func secondsSinceInput() -> TimeInterval? {
+        guard let any = CGEventType(rawValue: ~0) else { return nil }
+        let s = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+        return s.isFinite && s >= 0 ? s : nil
+    }
+
     /// Whether every display is covered whole by a window at or above the lock screen's level (the window list gives levels
     /// and frames only; no name is read). False with no display, or when the list cannot be read.
     public static func lockScreenCovers(_ displays: [CGRect]) -> Bool {
@@ -156,7 +164,12 @@ public final class CoverCoordinator {
     public nonisolated static let topUpDelays: [TimeInterval] = [1, 2, 4]
     /// A sleep, display-sleep or session hold whose wake or return notification never came ends once the OS says it
     /// is over and the hold has lasted this long (awake time): displays awake, the session on the console.
-    public nonisolated static let holdCheckAfter: [HoldReason: TimeInterval] = [.displaysAsleep: 2, .session: 2, .sleep: 10, .locked: 0]
+    public nonisolated static let holdCheckAfter: [HoldReason: TimeInterval] = [.displaysAsleep: 2, .session: 2, .sleep: 10, .locked: 0,
+                                                                                .screenSaver: 1]
+    /// A screen saver hold whose stop notification never came ends once the owner is seen using the Mac (any keyboard,
+    /// mouse or trackpad event, which ends a screen saver) later than this long after the hold began. Input in the first
+    /// moments (the mouse still moving into a hot corner) does not count.
+    public nonisolated static let screenSaverInputGrace: TimeInterval = 1
     /// While the screen locks, every display stays covered whole (below the lock screen's level) until the lock screen is
     /// seen drawn over it; then the canvases are taken off. If it is not seen within this long, they are taken off anyway:
     /// a cover must never be what stands in front of the password field.
@@ -167,6 +180,7 @@ public final class CoverCoordinator {
     private let flush: @MainActor () -> Void
     private let clock: @MainActor () -> TimeInterval
     private let state: @MainActor ([UInt32]) -> SystemState
+    private let secondsSinceInput: @MainActor () -> TimeInterval?
     private var holdSince: [HoldReason: TimeInterval] = [:]
     private var seenByCapture: [UInt32] = []
     public private(set) var restartDue: TimeInterval?
@@ -180,9 +194,11 @@ public final class CoverCoordinator {
                 read: @escaping @MainActor ([UInt32]) -> DisplayList? = { SystemDisplays.read(capture: $0) },
                 flush: @escaping @MainActor () -> Void = { CATransaction.flush() },
                 clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-                state: @escaping @MainActor ([UInt32]) -> SystemState = { SystemState.read(displays: $0) }) {
+                state: @escaping @MainActor ([UInt32]) -> SystemState = { SystemState.read(displays: $0) },
+                secondsSinceInput: @escaping @MainActor () -> TimeInterval? = { SystemState.secondsSinceInput() }) {
         self.coverage = DisplayCoverage(generations: generations)
         self.presenter = presenter; self.read = read; self.flush = flush; self.clock = clock; self.state = state
+        self.secondsSinceInput = secondsSinceInput
     }
 
     // MARK: Life
@@ -262,12 +278,19 @@ public final class CoverCoordinator {
         if reason != .change { pauseForHold() }
     }
 
-    /// A change has been applied (`.change`), or the Mac or its displays woke, or the session came back. The displays
-    /// are read again and every display, a new one included, is covered whole until a judged frame from a stream
-    /// started after the change has settled.
+    /// A change has been applied (`.change`), or the Mac or its displays woke, or the session came back, or the screen
+    /// saver stopped. The displays are read again and every display, a new one included, is covered whole until a judged
+    /// frame from a stream started after the change has settled.
+    ///
+    /// The end of any other hold (a wake, the unlock, the session back) also ends a screen saver hold: the owner is back,
+    /// so the screen saver is over even if its stop notification never came. Ending a hold never lowers a cover.
     public func didChange(_ reason: HoldReason = .change) {
         guard running else { return }
         holdSince[reason] = nil
+        if reason != .change, reason != .screenSaver, coverage.holds.contains(.screenSaver) {
+            holdSince[.screenSaver] = nil
+            coverage.release(.screenSaver, coverage.list)
+        }
         if let new = read(seenByCapture) {
             coverage.release(reason, new)
         } else {
@@ -277,6 +300,17 @@ public final class CoverCoordinator {
         resetRetries()
         draw(urgent: true)
         requestRestart(after: Self.settle)
+        // A wake or the session's return can come with the lock already over: end that hold now, not at the next tick,
+        // so the displays are drawn covered whole at once rather than left bare for up to a tick.
+        if reason != .change { checkSystem() }
+    }
+
+    /// macOS said the screen was locked or unlocked. Like any notification, any app could post it, so it only asks for
+    /// the OS's own state to be read now rather than at the next tick: a lock seen starts the `.locked` hold, an unlock
+    /// seen ends it, and the displays come back covered whole at once. A false notice changes nothing.
+    public func lockMayHaveChanged() {
+        guard running else { return }
+        checkSystem()
     }
 
     // MARK: From the judging queue and the capture layer
@@ -325,14 +359,7 @@ public final class CoverCoordinator {
     public func tick(stalled: Set<UInt32> = [], unjudged: [UInt32: [CGRect]] = [:]) {
         guard running else { return }
         let now = clock()
-        // Read from the OS itself (never from a notification any app could post): at the lock screen, or with another
-        // session on the console, no cover is drawn (`.locked`); it ends below once the OS says the owner is back.
-        if !coverage.holds.contains(.locked), state(coverage.list.ids).away {
-            holdSince[.locked] = now
-            coverage.hold(.locked)
-            draw(urgent: true)
-            pauseForHold()
-        }
+        holdIfAway(now)
         var redraw = stalled != self.stalled || unjudged != self.unjudged
         self.stalled = stalled
         self.unjudged = unjudged
@@ -349,6 +376,23 @@ public final class CoverCoordinator {
         if refresh() { redraw = true }
         if waitingForLockScreen { redraw = true }
         if redraw { draw(urgent: true) }
+    }
+
+    /// Reads the OS's own state now: starts the `.locked` hold if the owner is away, and ends any hold that is over.
+    private func checkSystem() {
+        let now = clock()
+        holdIfAway(now)
+        endHoldsThatAreOver(now)
+    }
+
+    /// Read from the OS itself (never from a notification any app could post): at the lock screen, or with another
+    /// session on the console, no cover is drawn (`.locked`); it ends once the OS says the owner is back.
+    private func holdIfAway(_ now: TimeInterval) {
+        guard !coverage.holds.contains(.locked), state(coverage.list.ids).away else { return }
+        holdSince[.locked] = now
+        coverage.hold(.locked)
+        draw(urgent: true)
+        pauseForHold()
     }
 
     // MARK: Drawing
@@ -420,10 +464,10 @@ public final class CoverCoordinator {
         onShown?(shown)
     }
 
-    /// Sleep, display sleep, the lock screen or another session: nothing on screen is this session's to judge, so capture
-    /// stops (it costs energy and judges nothing that could be shown). It never lowers a cover: every display is covered
-    /// whole by the hold already, and the streams' stops retire their generations. Any restart already due waits for the
-    /// end of the hold, which restarts capture; the coming restart outranks this pause.
+    /// Sleep, display sleep, the screen saver, the lock screen or another session: nothing on screen is this session's to
+    /// judge, so capture stops (it costs energy and judges nothing that could be shown). It never lowers a cover: every
+    /// display is covered whole by the hold already, and the streams' stops retire their generations. Any restart already
+    /// due waits for the end of the hold, which restarts capture; the coming restart outranks this pause.
     private func pauseForHold() {
         guard coverage.holds.contains(where: { $0 != .change }) else { return }
         topUpDue = nil
@@ -446,20 +490,25 @@ public final class CoverCoordinator {
     private func resetRetries() { topUps = 0; topUpDue = nil }
 
     /// A sleep, display-sleep or session hold ends without its notification once the OS says it is over: the listed
-    /// displays are awake (and, for sleep, the session is on the console), or the session is back on the console. It
+    /// displays are awake (and, for sleep, the session is on the console), or the session is back on the console. A
+    /// screen saver hold ends once the owner is seen using the Mac after it began (keyboard, mouse or trackpad: any of
+    /// them ends a screen saver); while that cannot be read, it waits for its notification or another hold's end. It
     /// is ended as its notification would end it: every display stays covered until judged by restarted streams.
     private func endHoldsThatAreOver(_ now: TimeInterval) {
         let waiting = coverage.holds.filter { $0 != .change }
         guard !waiting.isEmpty else { return }
         let s = state(coverage.list.ids)
         for reason in waiting.sorted(by: { "\($0)" < "\($1)" }) {
-            guard let since = holdSince[reason], let after = Self.holdCheckAfter[reason], now - since >= after else { continue }
+            // An earlier reason's end can end this one too (the screen saver ends with any other hold).
+            guard coverage.holds.contains(reason), let since = holdSince[reason], let after = Self.holdCheckAfter[reason],
+                  now - since >= after else { continue }
             let over: Bool
             switch reason {
             case .displaysAsleep: over = !s.displaysAsleep
             case .session: over = s.sessionOnConsole
             case .sleep: over = !s.displaysAsleep && s.sessionOnConsole
             case .locked: over = !s.away
+            case .screenSaver: over = secondsSinceInput().map { $0 < now - since - Self.screenSaverInputGrace } ?? false
             case .change: over = false
             }
             if over { didChange(reason) }

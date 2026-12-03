@@ -100,6 +100,116 @@ import Testing
         #expect(await s.running == [1: 7, 2: 7])
     }
 
+    // MARK: The screen saver
+
+    /// The screen saver starts: capture stops, and every display stays covered whole over it (no canvas is taken off).
+    /// It stops: capture starts again, and every display stays covered until a frame of the new streams is judged.
+    @Test func theScreenSaverStopsCaptureAndKeepsEveryDisplayCoveredUntilJudgedAfter() async throws {
+        let (r, capture, g1) = try await rig()
+        let removed = r.presenter.removed
+        r.coordinator.willChange(.screenSaver)
+        let since = r.presenter.applied.count - 1
+        await r.link.settled()
+        #expect(capture.streams.allSatisfy { $0.closed }, "every stream stopped while the screen saver runs")
+        #expect(await r.link.scheduler!.running.isEmpty)
+        for _ in 0..<40 { r.os.now += 0.25; r.coordinator.tick() }
+        await r.link.settled()
+        #expect(capture.streams.count == 2, "no stream started while the screen saver runs")
+        #expect(r.presenter.removed == removed, "the covers stay up over the screen saver")
+        #expect(r.presenter.whole(1) != nil && r.presenter.whole(2) != nil)
+        r.coordinator.deliver(.clear(a), generation: g1)
+        #expect(r.presenter.whole(1) != nil, "a late frame from before lowers nothing")
+
+        r.coordinator.didChange(.screenSaver)
+        for _ in 0..<2 { r.os.now += CoverCoordinator.settle; r.coordinator.tick() }
+        await r.link.settled()
+        let g2 = try #require(capture.generation(of: 1))
+        #expect(g2 > g1)
+        #expect(await r.link.scheduler!.running.count == 2)
+        r.coordinator.deliver(.clear(a), generation: g1)
+        #expect(r.coveredSince(since, 1) && r.coveredSince(since, 2), "covered whole from the start to the first judged frame")
+        r.coordinator.deliver(.clear(a), generation: g2)
+        #expect(r.presenter.whole(1) == nil)
+        #expect(r.presenter.whole(2) != nil, "display 2 waits for its own judged frame")
+    }
+
+    /// The stop notification never comes. With no input since the start, or none that can be read, the hold stays (covered
+    /// whole, no capture); input in the first moment does not count; input after that ends it, covered until judged.
+    @Test func aLostScreenSaverStopEndsWhenTheOwnerIsSeenUsingTheMac() async throws {
+        let (r, capture, _) = try await rig()
+        r.coordinator.willChange(.screenSaver)
+        let start = r.os.now
+        let since = r.presenter.applied.count - 1
+        r.os.secondsSinceInput = nil
+        for _ in 0..<20 { r.os.now += 0.25; r.coordinator.tick() }
+        r.os.secondsSinceInput = 600
+        for _ in 0..<20 { r.os.now += 0.25; r.coordinator.tick() }
+        // The mouse still moving into a hot corner, just after the start.
+        r.os.secondsSinceInput = r.os.now - start - CoverCoordinator.screenSaverInputGrace / 2
+        for _ in 0..<4 { r.os.now += 0.25; r.os.secondsSinceInput! += 0.25; r.coordinator.tick() }
+        await r.link.settled()
+        #expect(r.coordinator.coverage.holds == [.screenSaver], "no input seen after the start: still held")
+        #expect(capture.streams.count == 2, "no capture meanwhile")
+        // A key pressed now.
+        r.os.secondsSinceInput = 0.1
+        r.os.now += 0.25; r.coordinator.tick()
+        #expect(r.coordinator.coverage.holds.isEmpty)
+        for _ in 0..<2 { r.os.now += CoverCoordinator.settle; r.coordinator.tick() }
+        await r.link.settled()
+        let g2 = try #require(capture.generation(of: 1))
+        #expect(await r.link.scheduler!.running.count == 2, "capture starts again")
+        #expect(r.coveredSince(since, 1) && r.coveredSince(since, 2), "covered whole until judged")
+        r.coordinator.deliver(.clear(a), generation: g2)
+        #expect(r.presenter.whole(1) == nil)
+    }
+
+    /// The stop notification never comes, but another hold that began during the screen saver ends (a wake, the session
+    /// back): that ends the screen saver hold too, and everything is covered until judged again.
+    @Test(arguments: [HoldReason.sleep, .displaysAsleep, .session])
+    func anotherHoldsEndAlsoEndsTheScreenSaverHold(_ reason: HoldReason) async throws {
+        let (r, capture, g1) = try await rig()
+        r.coordinator.willChange(.screenSaver)
+        let since = r.presenter.applied.count - 1
+        r.coordinator.willChange(reason)
+        await r.link.settled()
+        let opened = capture.streams.count
+        r.coordinator.didChange(reason)
+        #expect(r.coordinator.coverage.holds.isEmpty)
+        for _ in 0..<2 { r.os.now += CoverCoordinator.settle; r.coordinator.tick() }
+        await r.link.settled()
+        #expect(capture.streams.count > opened, "capture starts again")
+        r.coordinator.deliver(.clear(a), generation: g1)
+        #expect(r.coveredSince(since, 1) && r.coveredSince(since, 2), "covered whole until judged")
+    }
+
+    /// The screen saver asks for the password: the lock follows it. The unlock ends both holds, covered until judged.
+    @Test func theUnlockAfterAScreenSaverEndsItsHoldToo() async throws {
+        let (r, capture, _) = try await rig()
+        r.coordinator.willChange(.screenSaver)
+        r.os.state.screenLocked = true
+        r.os.now += 0.25; r.coordinator.tick()
+        #expect(r.coordinator.coverage.holds == [.screenSaver, .locked])
+        await r.link.settled()
+        let opened = capture.streams.count
+        r.os.state.screenLocked = false
+        r.coordinator.lockMayHaveChanged()
+        #expect(r.coordinator.coverage.holds.isEmpty)
+        #expect(r.presenter.whole(1) != nil && r.presenter.whole(2) != nil)
+        for _ in 0..<2 { r.os.now += CoverCoordinator.settle; r.coordinator.tick() }
+        await r.link.settled()
+        #expect(capture.streams.count > opened)
+        #expect(r.presenter.whole(1) != nil, "covered until judged")
+    }
+
+    /// A stop notice with no start (any app can post one) lowers nothing: every display is covered until judged again.
+    @Test func aScreenSaverStopWithNoStartLowersNothing() async throws {
+        let (r, _, g1) = try await rig()
+        r.coordinator.didChange(.screenSaver)
+        #expect(r.presenter.whole(1) != nil && r.presenter.whole(2) != nil)
+        r.coordinator.deliver(.clear(a), generation: g1)
+        #expect(r.presenter.whole(1) != nil)
+    }
+
     // MARK: A slow first warm-up
 
     /// The models' warm-up ran past its limit (a detector failure) and ends well while the displays sleep, or at the lock

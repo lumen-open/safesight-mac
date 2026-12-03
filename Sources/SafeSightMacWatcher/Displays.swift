@@ -152,6 +152,10 @@ public enum HoldReason: Hashable, Sendable, CaseIterable {
     case displaysAsleep
     /// The session is switched away.
     case session
+    /// The screen saver is running (macOS announced its start). Every display stays covered whole, over the screen saver,
+    /// and capture stops; it ends at the screen saver's stop, at any other hold's end (a wake, the unlock, the session
+    /// back) or once the owner is seen using the Mac again, whichever comes first.
+    case screenSaver
     /// The OS says the screen is locked or this session is not on the console. Every display is covered whole once it is
     /// back; meanwhile no cover is drawn at all, so a cover can never stand in front of the lock screen.
     case locked

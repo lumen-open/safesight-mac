@@ -220,12 +220,17 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     /// restarts once the change has settled.
     @MainActor func displaysDidChange() { coordinator.didChange(.change) }
 
-    /// The Mac or its displays are going to sleep, or the session is going away: every display is covered whole until
-    /// `resume` with the same reason.
+    /// The Mac or its displays are going to sleep, the session is going away, or the screen saver started: every display
+    /// is covered whole until `resume` with the same reason (or, for the screen saver, any other hold's end or the owner
+    /// seen using the Mac again).
     @MainActor func suspend(_ reason: HoldReason) { coordinator.willChange(reason) }
 
-    /// The Mac or its displays woke, or the session came back: as a display change, for that reason.
+    /// The Mac or its displays woke, the session came back, or the screen saver stopped: as a display change, for that
+    /// reason.
     @MainActor func resume(_ reason: HoldReason) { coordinator.didChange(reason) }
+
+    /// macOS said the screen was locked or unlocked: the OS's own state is read now rather than at the next tick.
+    @MainActor func lockMayHaveChanged() { coordinator.lockMayHaveChanged() }
 
     @MainActor func setEnergy(_ mode: EnergyMode) {
         energy = mode
