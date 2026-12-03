@@ -389,3 +389,80 @@ import Testing
         #expect(zip(honest, before).allSatisfy { $0 <= $1 }, "no later than with the call's cost counted in: \(honest) against \(before)")
     }
 }
+
+/// How the pieces an entry must cover are put together, and covers already held over part of it.
+@Suite struct CoverPiecesTests {
+    let d = DisplayDescriptor(id: 1, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+    let c = CoversUnderLoadConditionTests()
+
+    /// Joining the blocks never adds area and never loses any: every pixel of the result is in a block, every pixel of a
+    /// block is in exactly one rectangle of the result.
+    @Test func joiningPiecesAddsNoArea() {
+        var rng = SystemRandomNumberGenerator()
+        for _ in 0..<200 {
+            var blocks: Set<PixelRect> = []
+            for _ in 0..<Int.random(in: 1...40, using: &rng) {
+                blocks.insert(PixelRect(x: 32 * Int.random(in: 0..<12, using: &rng), y: 32 * Int.random(in: 0..<8, using: &rng), w: 32, h: 32))
+            }
+            let out = DisplayPipeline.coalesce(Array(blocks))
+            var count: [Int: Int] = [:]
+            for r in out { for y in stride(from: r.y, to: r.maxY, by: 32) { for x in stride(from: r.x, to: r.maxX, by: 32) { count[y * 1000 + x, default: 0] += 1 } } }
+            #expect(out.reduce(0) { $0 + $1.area } == blocks.count * 32 * 32, "no area added")
+            #expect(Set(count.keys) == Set(blocks.map { $0.y * 1000 + $0.x }) && count.values.allSatisfy { $0 == 1 }, "the same blocks, once each")
+        }
+    }
+
+    /// Two changes far apart under one entry left unjudged: each is covered, and what lies between them is not (the
+    /// pieces were joined by bounding box before, which covered it).
+    @Test func twoChangesFarApartAreCoveredApart() {
+        let dock = WindowInfo(number: 3, ownerPID: 860, layer: 20, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let windows = [c.menuBar, dock]
+        let (p, judge, img0) = c.settled(windows)
+        judge.active = true
+        judge.wholeOver = PixelRect(x: 0, y: 30, w: 600, h: 370)
+        var img = img0
+        let a = PixelRect(x: 64, y: 64, w: 32, h: 32), b = PixelRect(x: 480, y: 320, w: 32, h: 32)
+        Fixtures.paint(&img, a, channel: nil, seed: 31); Fixtures.paint(&img, b, channel: nil, seed: 32)
+        let plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [a, b], t: 31), snapshot: WindowSnapshot(windows: windows, time: 31), now: 31)
+        #expect(plan.covers(c.g(a)) && plan.covers(c.g(b)), "both changes covered: \(plan.items.map(\.rect))")
+        #expect(!plan.touches(CGRect(x: 200, y: 160, width: 160, height: 100)), "not what lies between: \(plan.items.map(\.rect))")
+    }
+
+    /// A region cover held over part of an entry left unjudged hides that part: no second cover is made there, and the held
+    /// cover stays until its own clean rounds. One due to lift (three clean rounds, its fourth in this look) does not lift in
+    /// the look that left an entry over it unjudged: that round is not clean. It lifts at the next look, once the entry left
+    /// over has been judged.
+    @Test func aHeldCoverHidesItsPartAndLiftsOnlyOnItsOwnRounds() {
+        let dock = WindowInfo(number: 3, ownerPID: 860, layer: 20, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let windows = [c.menuBar, dock]
+        for lastRound in [false, true] {
+            let (p, judge, img0) = c.settled(windows)
+            let t = JudgeTarget.window(number: dock.number, ownerPID: dock.ownerPID)
+            let spot = CGRect(x: 416, y: 288, width: 64, height: 64)
+            p.held.append(DisplayPipeline.Held(target: t, rel: spot, whole: false, kind: .plain, clean: 0))
+            var img = img0
+            // One look draws it (and gives it a clean round); then it has three, or none.
+            _ = c.tick(p, &img, windows, at: 1)
+            guard let i = p.held.firstIndex(where: { $0.target == t && $0.rel == spot }) else { Issue.record("the cover was drawn and kept"); continue }
+            p.held[i].clean = lastRound ? 3 : 0; p.held[i].round = []
+            judge.active = true
+            judge.wholeOver = PixelRect(x: 0, y: 30, w: 600, h: 370)
+            let before = p.held.count
+            let plan = c.tick(p, &img, windows)
+            let over = p.held.filter { $0.target == t && $0.rel.intersects(spot.insetBy(dx: 1, dy: 1)) }
+            if lastRound {
+                #expect(plan.covers(spot), "not lifted in the look that left an entry over it unjudged: \(p.heldLines)")
+                #expect(over.count == 1, "and no second cover over it: \(p.heldLines)")
+                judge.active = false
+                let next = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: 31.25),
+                                     snapshot: WindowSnapshot(windows: windows, time: 31.25), now: 31.25)
+                #expect(p.dueAgain.isEmpty, "the entry left over was judged: \(p.dueAgain)")
+                #expect(!next.touches(spot), "then it lifts: \(p.heldLines)")
+            } else {
+                #expect(plan.covers(spot), "still covered: \(plan.items.map(\.rect))")
+                #expect(over.count == 1 && p.held.count <= before, "by the held cover alone, no second cover over it: \(p.heldLines)")
+            }
+            #expect(!plan.touches(CGRect(x: 60, y: 300, width: 100, height: 60)), "elsewhere as it was")
+        }
+    }
+}
