@@ -706,13 +706,14 @@ public final class DisplayPipeline {
             return merged
         }
         /// Whether a call's entries left unjudged may leave what was judged and shown before as it was (above): never for a
-        /// window that is hot or turned hot, a call with a model failure (a fault covers more), or a window whose part has
-        /// waited on `dueAgain` for `JUDGING_STALL` already (from then on it is covered, as before). A window that moved, and
-        /// a password prompt, need no rule of their own: a window that moved, opened or closed has its old and new bounds in
-        /// `windowListChanges`, so nothing in it is left as it was, and a prompt's pixels are shown only through a hole opened
-        /// after a call judged all of it, so what of it is left as it was was judged and shown before like any window's.
+        /// window that is hot or turned hot, a password prompt, a call with a model failure (a fault covers more), or a window
+        /// whose part has waited on `dueAgain` for `JUDGING_STALL` already (from then on it is covered, as before). A prompt
+        /// changed by more than `promptLargeChange` is covered whole until judged again whole (`promptJudged`): left to the
+        /// rule here, only its changed blocks were covered and the rest of it stayed in sight. A window that moved needs no
+        /// rule of its own: a window that moved, opened or closed has its old and new bounds in `windowListChanges`, so
+        /// nothing in it is left as it was.
         func mayKeep(_ t: JudgeTarget, _ v: FrameVerdict? = nil) -> Bool {
-            canKeep && (v?.modelFaults ?? 0) == 0 && !(v?.hot ?? false) && !hot.contains(t)
+            canKeep && (v?.modelFaults ?? 0) == 0 && !(v?.hot ?? false) && !hot.contains(t) && !promptTargets.contains(t)
                 && now - (dueSince[t] ?? now) < Register.JUDGING_STALL
         }
         /// Splits a call's verdict: the entries it left unjudged are cut to what they must cover (`mustCover`); each one cut

@@ -478,3 +478,74 @@ import Testing
         }
     }
 }
+
+/// Round-2 review: the password prompt, an entry with nothing of it in sight, and joining pieces without added area.
+@Suite struct CoversUnderLoadReviewTests {
+    let c = CoversUnderLoadConditionTests()
+    var d: DisplayDescriptor { c.d }
+
+    /// A prompt in sight (judged, its hole open, nothing drawn around it) changes by 45% of its area; its call then has
+    /// some budget and runs out (half of it judged clean, the rest left unjudged). The whole prompt is covered until it is
+    /// judged again whole (KNOWN-GAPS: "the whole prompt is covered until it's checked again"), as with the switch off:
+    /// not only its changed blocks.
+    @Test func aPromptChangedByMoreThanAQuarterIsCoveredWholeWhenItsCallRunsOut() {
+        for keep in [true, false] {
+            let t = PasswordPromptTests()
+            let judge = PerWindowScript()
+            let p = t.pipeline(judge)
+            p.leavesShownWhenOutOfTime = keep
+            let snap = WindowSnapshot(windows: [t.prompt(), t.app], time: 0)
+            _ = p.process(Fixtures.frame(Fixtures.blank(600, 400), display: t.d, scale: 1, t: 0), snapshot: snap, now: 0)
+            let before = p.process(t.touched(1, t: 0.1), snapshot: snap, now: 0.1)
+            #expect(before.promptHoles == [t.promptRect], "the prompt is judged and in sight: \(before.promptHoles)")
+            judge.partial = [JudgeTarget.window(number: 50, ownerPID: 900).contextID]
+            var img = Fixtures.blank(600, 400)
+            img.pixels[(399 * 600 + 599) * 4] = 2
+            let change = PixelRect(x: 210, y: 130, w: 120, h: 120)   // 45% of the prompt
+            Fixtures.paint(&img, change, channel: nil, seed: 4)
+            let plan = p.process(Fixtures.frame(img, display: t.d, scale: 1, dirty: [change, PixelRect(x: 592, y: 392, w: 8, h: 8)], t: 0.2),
+                                 snapshot: snap, now: 0.2)
+            let unchanged = CGRect(x: 340, y: 130, width: 56, height: 140)
+            #expect(t.fullyCovered(plan, unchanged), "the unchanged part left unjudged is covered (switch \(keep ? "on" : "off")): \(plan.items.map(\.rect))")
+        }
+    }
+
+    /// An entry left unjudged with nothing of it in sight as judged before (half of it under a cover already held, the
+    /// other half changed) is covered whole and left over as before, not cut to its changed half and judged again later.
+    @Test func anEntryWithNothingInSightIsCoveredWholeAndLeftOver() {
+        let dock = WindowInfo(number: 3, ownerPID: 860, layer: 20, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let windows = [c.menuBar, dock]
+        let (p, judge, img0) = c.settled(windows)
+        let t = JudgeTarget.window(number: dock.number, ownerPID: dock.ownerPID)
+        let entry = PixelRect(x: 64, y: 96, w: 128, h: 96)
+        let heldHalf = CGRect(x: 64, y: 96, width: 64, height: 96)
+        p.held.append(DisplayPipeline.Held(target: t, rel: heldHalf, whole: false, kind: .plain, clean: 0, everFlagged: true))
+        var img = img0
+        _ = c.tick(p, &img, windows, at: 1)   // draws the held cover
+        let changed = PixelRect(x: 128, y: 96, w: 64, h: 96)
+        Fixtures.paint(&img, changed, channel: nil, seed: 41)
+        judge.active = true
+        judge.leave = [entry]
+        let plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [changed], t: 2), snapshot: WindowSnapshot(windows: windows, time: 2), now: 2)
+        #expect(plan.covers(c.g(entry)), "covered: \(plan.items.map(\.rect))")
+        #expect(p.pending.contains { $0.intersects(c.g(changed)) }, "left over, as before: \(p.pending)")
+        #expect(!p.dueAgain.contains { $0.intersects(c.g(entry).insetBy(dx: 1, dy: 1)) }, "not judged again as it was: \(p.dueAgain)")
+    }
+
+    /// Two changed blocks at opposite corners of one entry left unjudged, the rest of it unchanged and in sight: what is
+    /// covered of it is exactly the two blocks, not the box around them.
+    @Test func twoBlocksAtOppositeCornersOfAnEntryCoverOnlyThemselves() {
+        let windows = [c.menuBar, WindowInfo(number: 3, ownerPID: 860, layer: 20, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))]
+        let (p, judge, img0) = c.settled(windows)
+        var img = img0
+        let entry = PixelRect(x: 64, y: 64, w: 256, h: 192)
+        let a = PixelRect(x: 64, y: 64, w: 32, h: 32), b = PixelRect(x: 288, y: 224, w: 32, h: 32)
+        Fixtures.paint(&img, a, channel: nil, seed: 51); Fixtures.paint(&img, b, channel: nil, seed: 52)
+        judge.active = true
+        judge.leave = [entry]
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [a, b], t: 2), snapshot: WindowSnapshot(windows: windows, time: 2), now: 2)
+        let made = p.held.filter { $0.fromOverload }.map(\.rel)
+        let area = made.reduce(CGFloat(0)) { $0 + $1.width * $1.height }
+        #expect(abs(area - 2 * 32 * 32) < 1, "covered exactly the two blocks: \(made) (\(area))")
+    }
+}
