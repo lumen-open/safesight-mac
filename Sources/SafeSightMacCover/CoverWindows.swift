@@ -8,6 +8,7 @@
 // click, never become key or main, stay out of window cycling and are hidden from assistive tools, so
 // ⌘W, ⌘[ and clicks always reach the app underneath.
 import AppKit
+import SafeSightMacCore
 import SafeSightMacWatcher
 import QuartzCore
 
@@ -343,7 +344,7 @@ public enum CoverForm: String, Sendable {
     case canvas, overlays
     /// `SAFESIGHTMAC_COVER_FORM=overlays` selects the pivot form; the canvas is the default.
     public static var current: CoverForm {
-        ProcessInfo.processInfo.environment["SAFESIGHTMAC_COVER_FORM"] == "overlays" ? .overlays : .canvas
+        ProcessInfo.processInfo.environment[Identifiers.Switch.coverForm] == "overlays" ? .overlays : .canvas
     }
 }
 

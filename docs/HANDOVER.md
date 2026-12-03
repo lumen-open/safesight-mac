@@ -29,7 +29,7 @@ About the models:
 
 - **No weights are in git.** `tools/models/fetch_upstream.py` downloads them from their official sources at pinned revisions and refuses any byte that doesn't match its pins (`tools/models/pins.json`). Each card records the source, the revision, every file's hash and the training data as its makers describe it. None of the three publishes its training images, and no sample images were downloaded.
 - **The NSFWJS weights come straight from the MIT upstream**, not from an AGPL-licensed browser extension that also carries a copy.
-- **Shipping the app means redistributing the models.** `tools/make-app.sh` copies the models into the app but not yet their licence texts; add `LICENSE`, `NOTICE` and `LICENSES/` to the bundle before the first release.
+- **Shipping the app means redistributing the models.** `tools/make-app.sh` copies `NOTICE`, `LICENSE` and `LICENSES/` into the app (`Resources/notices`) beside the models, and the app shows them in full under Acknowledgements in its menu. An upstream licence added to `LICENSES/` is shipped and shown with no further change.
 
 The licence policy for new dependencies: Apache-2.0, MIT, BSD, ISC or similar; nothing under GPL, AGPL or a non-commercial licence ([CONTRIBUTING.md](../CONTRIBUTING.md), `tools/check-licences.sh`).
 
@@ -52,10 +52,11 @@ The licence policy for new dependencies: Apache-2.0, MIT, BSD, ISC or similar; n
 
 | Identifier | Where | Notes |
 |---|---|---|
+| The app's own names: code stem, development switches, the keeper's launch file, queue labels, settings keys, file and folder names | `Sources/SafeSightMacCore/Identifiers.swift` | Every Swift source reads them from there; a test keeps their values and fails if one is written anywhere else |
 | Bundle identifier | `tools/make-app.sh` takes it as an argument | None has been chosen, so pick your own reverse-domain prefix |
-| The keeper's launch file, `<prefix>.safesightmac.keeper.plist` | `Sources/SafeSightMacWatcher/PracticeState.swift` | Any prefix is accepted already; the `safesightmac` stem must match the keeper's launch label once it exists |
+| The keeper's launch file, `<prefix>.safesightmac.keeper.plist` | `Identifiers.Keeper`, read by `Sources/SafeSightMacWatcher/PracticeState.swift` | Any prefix is accepted already; the `safesightmac` stem must match the keeper's launch label once it exists |
 | Executables and packages | `Package.swift` (`safesight-mac`, `safesightmac-harness`, `safesightmac-hello`), `keeper/Cargo.toml` (`safesightmac-keeper`), `.github/workflows/build-release.yml` | Rename together |
-| Development switches | `SAFESIGHTMAC_LAB`, `SAFESIGHTMAC_MODELS` (lab builds only), `SAFESIGHTMAC_COVER_FORM` | Developer-facing only |
+| Development switches | `SAFESIGHTMAC_LAB`, `SAFESIGHTMAC_MODELS` (lab builds only), `SAFESIGHTMAC_COVER_FORM`, in `Identifiers.Switch`; `Package.swift` names the build flags itself, and a test checks it names the same ones | Developer-facing only |
 
 **Don't rename the format tags** inside data: the keeper's record tag `SSMK`, the keyholder codes' tag `SM`, and the detector's `kestrel-*` format names. They identify file and wire formats, not the brand. Renaming them breaks compatibility and counts as a change to the lock.
 
@@ -144,17 +145,17 @@ The design record lists each with its default. The ones that matter most:
 | Part | How separate it is | What still ties it |
 |---|---|---|
 | **Detector** | Its own library (`DetectorCore`, with `Preprocess` and `RegionFinder`), no knowledge of the screen, a written preprocessing spec with vectors, and a written contract for bringing your own model ([BRING-YOUR-OWN-DETECTOR.md](BRING-YOUR-OWN-DETECTOR.md)) | Nothing product-specific beyond comments |
-| **Cover layer and covers** | `SafeSightMacWatcher` is pure logic, driven in tests with synthetic frames; `SafeSightMacCapture` and `SafeSightMacCover` are separate targets | Not yet exported as package products; they read their words from `SafeSightMacCore`; the practice-state check knows the keeper's launch file name |
+| **Cover layer and covers** | `SafeSightMacWatcher` is pure logic, driven in tests with synthetic frames; `SafeSightMacCapture` and `SafeSightMacCover` are separate targets | Exported as library products (`SafeSightMacWatcher`, `SafeSightMacCapture`, `SafeSightMacCover`) beside `DetectorCore`; they read their words and names from `SafeSightMacCore`; the practice-state check knows the keeper's launch file name |
 | **The lock** | The keeper (on the `keeper-core` branch) is a Rust crate with no Swift dependency; every edge to macOS is a trait with a fake | The watcher's heartbeat and the app's messages are designed, not built |
 | **Keyholder page** | One file, no dependencies, documented code formats | Approvals are checked by the keeper |
 | **Opener** | Built from the keeper's own core (on the `opener` branch) | Reads the capsule format the keeper writes |
 
-**Recommended before a handover,** none of them done yet:
+**Recommended before a handover.** Done: the library products (1), one identifiers file for the Swift code (2), and the licence notices in the app (the first half of 5). Still open: the rest of each, and 4, 6 and 7.
 
-1. Export the watcher, capture and cover targets as library products, so a team can take the cover and detector as one package.
-2. Gather the identifiers (code stem, launch labels, bundle prefix, development switches) into one identity file that the Swift code, the keeper and `tools/make-app.sh` all read.
-3. Keep the colours in one token file that feeds `CoverTheme`, the keyholder page and the website, with a check that they agree.
+1. Export the watcher, capture and cover targets as library products, so a team can take the cover and detector as one package. Done.
+2. Gather the identifiers (code stem, launch labels, bundle prefix, development switches) into one identity file that the Swift code, the keeper and `tools/make-app.sh` all read. The Swift code's file exists (`Identifiers.swift`); the keeper (lock code, on its own branch) and the build flags in `Package.swift` don't read it yet, and the bundle prefix is still an argument to `make-app.sh`.
+3. Keep the colours in one token file that feeds `CoverTheme`, the keyholder page and the website, with a check that they agree. The app's colours are already in one file (`CoverTheme`), and a test ties the watcher's copy of the cover colours to it; the keyholder page and the website keep their own CSS values.
 4. Give the keyholder page one constant for the product name.
-5. Copy `LICENSE`, `NOTICE` and `LICENSES/` into the app bundle, and add a third-party notice file for the keeper's crates.
+5. Copy `LICENSE`, `NOTICE` and `LICENSES/` into the app bundle, and add a third-party notice file for the keeper's crates. The app half is done; the keeper's notice file waits for the keeper.
 6. Vendor or publish the model conversion tools, and a public set of harmless test screens.
 7. Rewrite the step documents for a team, and publish the design record or a cleaned copy of it.

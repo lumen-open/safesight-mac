@@ -54,6 +54,12 @@ public enum AppText {
     public static let resume = "Resume covering"
 
     public static let howItWorks = "How it works…"
+    public static let acknowledgements = "Acknowledgements…"
+    /// The "Acknowledgements" window: its title, the line above the notices, and what it says when the app holds none
+    /// (a build run straight from the package, not assembled by tools/make-app.sh).
+    public static let acknowledgementsTitle = "Acknowledgements"
+    public static let acknowledgementsIntro = "\(productName) is free, open-source software under the Apache License 2.0. Its notice and licence, and the licences of the work it includes, follow in full."
+    public static let acknowledgementsMissing = "This copy holds no licence notices. They are in the NOTICE file and the LICENSES folder of the source code."
     public static let quit = "Quit \(productName)"
 
     /// The "How it works" window's title.
@@ -188,7 +194,7 @@ public enum AppText {
         [honestPromise, practiceTitle, practiceDetail, notPracticeTitle, keeperFoundDetail, practiceUnknownDetail, statusOn,
          statusNeedsPermission, needsPermissionDetail, grantPermission, permissionSteps, statusPaused, statusStarting, statusFault, statusModelsMissing,
          modeHeader, modeBalanced, modeEither, modeSentence, strictCoverMode, pauseFor15, pauseFor60, resume, howItWorks, quit,
-         howItWorksTitle, wayOutLine, repairHeading, repairDetail, repairTryAgain, repairPause, repairQuit]
+         howItWorksTitle, acknowledgements, acknowledgementsTitle, acknowledgementsIntro, acknowledgementsMissing, wayOutLine, repairHeading, repairDetail, repairTryAgain, repairPause, repairQuit]
             + howItWorksBody + testingAll
     }
 }

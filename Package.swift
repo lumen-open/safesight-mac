@@ -39,7 +39,7 @@ var targets: [Target] = [
     // the ScreenCaptureKit streams. Neither has any networking code.
     .target(name: "SafeSightMacWatcher", dependencies: ["SafeSightMacCore", "DetectorCore", "Preprocess", "RegionFinder"],
             swiftSettings: appSettings),
-    .target(name: "SafeSightMacCapture", dependencies: ["SafeSightMacWatcher", "Preprocess"], swiftSettings: appSettings),
+    .target(name: "SafeSightMacCapture", dependencies: ["SafeSightMacCore", "SafeSightMacWatcher", "Preprocess"], swiftSettings: appSettings),
     .target(name: "SafeSightMacCover", dependencies: ["SafeSightMacWatcher", "SafeSightMacCore"], swiftSettings: appSettings),
     // What only the Testing edition does: the emergency quit (⌃⌥⌘Q), the sandbox check, one copy at a time, the
     // main-thread watchdog and the one-click removal of its own data. Built and tested in every flavour; linked
@@ -71,6 +71,11 @@ let package = Package(
     products: [
         .library(name: "SafeSightMacCore", targets: ["SafeSightMacCore"]),
         .library(name: "DetectorCore", targets: ["DetectorCore"]),
+        // The cover layer on its own, for a team that takes the cover and the detector as one package
+        // (docs/HANDOVER.md, section 8): the pure cover logic, the ScreenCaptureKit streams and the drawing of covers.
+        .library(name: "SafeSightMacWatcher", targets: ["SafeSightMacWatcher"]),
+        .library(name: "SafeSightMacCapture", targets: ["SafeSightMacCapture"]),
+        .library(name: "SafeSightMacCover", targets: ["SafeSightMacCover"]),
         .executable(name: "safesightmac-hello", targets: ["SafeSightMacHello"]),
         .executable(name: "safesight-mac", targets: ["SafeSightMacApp"]),
         .executable(name: "safesightmac-harness", targets: ["SafeSightMacHarness"]),

@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var resumeTimer: Timer?
     private var permissionTimer: Timer?
     private var howItWorks: HowItWorksWindow?
+    private var acknowledgements: AcknowledgementsWindow?
     /// CoreGraphics' display reconfiguration callback: every display is covered the moment macOS announces a change.
     private var reconfiguration: DisplayReconfiguration?
     /// On battery, Low Power Mode and heat: the watcher's energy mode follows them (covers lift later, nothing shows sooner).
@@ -32,8 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     #endif
 
     private var rule: DetectorRule {
-        get { DetectorRule(rawValue: UserDefaults.standard.string(forKey: "detectorRule") ?? "") ?? .balanced }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "detectorRule") }
+        get { DetectorRule(rawValue: UserDefaults.standard.string(forKey: Identifiers.Setting.detectorRule) ?? "") ?? .balanced }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: Identifiers.Setting.detectorRule) }
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -310,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(item(AppText.howItWorks) { [weak self] in self?.showHowItWorks() })
+        menu.addItem(item(AppText.acknowledgements) { [weak self] in self?.showAcknowledgements() })
         #if SAFESIGHTMAC_TESTING
         menu.addItem(item(AppText.testingReportMenu) { [weak self] in self?.testing.showReport() })
         menu.addItem(item(AppText.testingRemove) { [weak self] in self?.removeEverything() })
@@ -319,6 +321,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #else
         menu.addItem(item(AppText.quit) { NSApp.terminate(nil) })
         #endif
+    }
+
+    private func showAcknowledgements() {
+        let w = acknowledgements ?? AcknowledgementsWindow()
+        acknowledgements = w
+        w.show()
     }
 
     private func showHowItWorks() {
@@ -345,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Settings at the same moment put Settings in front of that question, where it stayed unanswered behind the window
     /// (and later under the covers). After that, macOS asks no more, so System Settings is opened directly.
     static func askForScreenRecording() {
-        let key = "askedForScreenRecording"
+        let key = Identifiers.Setting.askedForScreenRecording
         if UserDefaults.standard.bool(forKey: key) {
             openScreenRecordingSettings()
         } else {
