@@ -201,13 +201,48 @@ import Testing
         #expect(r.presenter.whole(1) != nil, "covered until judged")
     }
 
-    /// A stop notice with no start (any app can post one) lowers nothing: every display is covered until judged again.
-    @Test func aScreenSaverStopWithNoStartLowersNothing() async throws {
-        let (r, _, g1) = try await rig()
-        r.coordinator.didChange(.screenSaver)
-        #expect(r.presenter.whole(1) != nil && r.presenter.whole(2) != nil)
-        r.coordinator.deliver(.clear(a), generation: g1)
-        #expect(r.presenter.whole(1) != nil)
+    /// A stop notice with no start changes nothing: no restart, no judged plan dropped, however many come.
+    @Test func aScreenSaverStopWithNoStartChangesNothing() async throws {
+        let (r, capture, g1) = try await rig()
+        let opened = capture.streams.count, applied = r.presenter.applied.count
+        for _ in 0..<20 {
+            r.coordinator.didChange(.screenSaver)
+            for _ in 0..<2 { r.os.now += CoverCoordinator.settle; r.coordinator.tick() }
+        }
+        await r.link.settled()
+        #expect(capture.streams.count == opened, "capture never restarted")
+        #expect(capture.generation(of: 1) == g1)
+        #expect(r.presenter.applied.count == applied, "nothing drawn again")
+        #expect(r.presenter.whole(1) == nil && r.presenter.whole(2) == nil)
+    }
+
+    /// The screen saver asks for the password at once: the session counts as locked while it runs, and the lock screen is
+    /// not seen. Every display stays covered whole for as long as the screen saver runs, past `lockScreenWait`. Once it
+    /// ends, by its stop or (stop lost) by input seen, the lock screen rule takes the canvases off at once.
+    @Test(arguments: [false, true])
+    func aLockedScreenSaverStaysCoveredUntilItEndsThenTheLockScreenIsClear(_ stopLost: Bool) async throws {
+        let (r, capture, _) = try await rig()
+        r.os.secondsSinceInput = 600
+        r.coordinator.willChange(.screenSaver)
+        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: false)
+        let removed = r.presenter.removed
+        let since = r.presenter.applied.count
+        for _ in 0..<Int(CoverCoordinator.lockScreenWait * 4) * 3 { r.os.now += 0.25; r.os.secondsSinceInput! += 0.25; r.coordinator.tick() }
+        await r.link.settled()
+        #expect(r.coordinator.coverage.holds == [.screenSaver, .locked])
+        #expect(r.presenter.removed == removed, "never taken off while the screen saver runs")
+        #expect(r.presenter.applied.count > since && r.coveredSince(since, 1) && r.coveredSince(since, 2))
+        #expect(capture.streams.allSatisfy { $0.closed }, "no capture meanwhile")
+        // The screen saver ends: the lock screen comes up (not yet seen in the window list).
+        if stopLost {
+            r.os.secondsSinceInput = 0.1                    // a key pressed to wake it
+            r.os.now += 0.25; r.coordinator.tick()
+        } else {
+            r.coordinator.didChange(.screenSaver)
+        }
+        #expect(r.coordinator.coverage.holds == [.locked])
+        #expect(r.presenter.removed > removed, "the canvases are off, so nothing stands over the password field")
+        #expect(!r.coordinator.waitingForLockScreen)
     }
 
     // MARK: A slow first warm-up

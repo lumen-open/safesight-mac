@@ -286,6 +286,8 @@ public final class CoverCoordinator {
     /// so the screen saver is over even if its stop notification never came. Ending a hold never lowers a cover.
     public func didChange(_ reason: HoldReason = .change) {
         guard running else { return }
+        // A screen saver stop with no screen saver hold on is not a change: nothing was paused, so nothing restarts.
+        if reason == .screenSaver, !coverage.holds.contains(.screenSaver) { return }
         holdSince[reason] = nil
         if reason != .change, reason != .screenSaver, coverage.holds.contains(.screenSaver) {
             holdSince[.screenSaver] = nil
@@ -436,7 +438,13 @@ public final class CoverCoordinator {
         // seen over every display, the canvases stay, covered whole, below its level (`CoverLevel.canvas` is under
         // `CoverLevel.lockScreenSeen`), and they go once it is, or after `lockScreenWait` in any case. Everything counts as
         // covered whole meanwhile, and is drawn covered whole on the way back.
-        if coverage.holds.contains(.locked) {
+        //
+        // While the screen saver runs, the canvases stay up, covered whole, locked or not: with a password asked at once
+        // the session counts as locked while the screen saver is still what is in sight, and the lock screen is not drawn
+        // until it ends. They stay below the lock screen's level as always. The lock screen rule applies once the screen
+        // saver hold ends (its stop, another hold's end, or input seen), and by then `lockScreenWait` has usually passed,
+        // so the canvases go at once.
+        if coverage.holds.contains(.locked), !coverage.holds.contains(.screenSaver) {
             let since = holdSince[.locked] ?? clock()
             // Drawn here some other way: the next update after the lock is drawn whatever it holds.
             gate.reset()
