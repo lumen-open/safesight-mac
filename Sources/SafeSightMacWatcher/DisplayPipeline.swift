@@ -657,13 +657,20 @@ public final class DisplayPipeline {
         let blockSide = DirtyRegions.block
         let blockCols = (img.width + blockSide - 1) / blockSide
         var blockKept: [Int: Bool] = [:]
-        func keeps(_ bx: Int, _ by: Int) -> Bool {
-            let k = by * blockCols + bx
-            if let s = blockKept[k] { return s }
-            let px = PixelRect(x: bx * blockSide, y: by * blockSide, w: min(blockSide, img.width - bx * blockSide), h: min(blockSide, img.height - by * blockSide))
+        /// Whether `px` (one block, or the part of one inside an entry) shows exactly what was judged and shown before.
+        func keepsPixels(_ px: PixelRect) -> Bool {
             let g = map.toGlobal(px)
             var ok = canKeep && !neverKept.contains { $0.intersection(g).hasArea }
             if ok && !idle { ok = previous.map { !DirtyRegions.differ($0, img, px) } ?? false }
+            return ok
+        }
+        func keeps(_ bx: Int, _ by: Int, within c: PixelRect) -> Bool {
+            let block = PixelRect(x: bx * blockSide, y: by * blockSide, w: min(blockSide, img.width - bx * blockSide), h: min(blockSide, img.height - by * blockSide))
+            // Part of a block, at an entry's edge: that part alone is looked at (the rest of the block is not the entry's).
+            if let part = block.intersection(c), part != block { return keepsPixels(part) }
+            let k = by * blockCols + bx
+            if let s = blockKept[k] { return s }
+            let ok = keepsPixels(block)
             blockKept[k] = ok
             return ok
         }
@@ -673,7 +680,7 @@ public final class DisplayPipeline {
             guard canKeep, let c = r.clamped(width: img.width, height: img.height), c.w > 0, c.h > 0 else { return [r] }
             var out: [PixelRect] = []
             for by in (c.y / blockSide)...((c.maxY - 1) / blockSide) {
-                for bx in (c.x / blockSide)...((c.maxX - 1) / blockSide) where !keeps(bx, by) {
+                for bx in (c.x / blockSide)...((c.maxX - 1) / blockSide) where !keeps(bx, by, within: c) {
                     if let piece = PixelRect(x: bx * blockSide, y: by * blockSide, w: blockSide, h: blockSide).intersection(c) { out.append(piece) }
                 }
             }
