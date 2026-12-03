@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// The Testing edition's line on what it draws: under the way out on whole-window and whole-display covers, on any
-// cover that hides half a display, and on the repair card, which sits on a covered display. The release edition
-// draws none of it. Layers and views are built offscreen; no window is shown, nothing is captured.
+// The Testing edition's line on what it draws: under the way out on whole-window and whole-display covers and on any
+// cover that hides half a display. The repair card, which sits on a display covered whole, leaves it to the cover below
+// and only reads it aloud. The release edition draws none of it. Layers and views are built offscreen; no window is shown, nothing is captured.
 import AppKit
 import QuartzCore
 import Testing
@@ -102,18 +102,38 @@ import Testing
 @MainActor @Suite struct TestingCardTests {
     func views(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(views) }
 
-    @Test(arguments: [CoverTheme.light, .dark])
-    func theRepairCardCarriesTheLineUnderItsWords(_ t: CoverTheme) throws {
-        let v = RepairCardView.make(cause: .detectorUnavailable, pause: true, theme: t, target: nil, tryAgain: nil, pause: nil, quit: nil,
-                                    notice: .testing(shortcut: true))
-        let line = try #require(views(v).first { $0.accessibilityLabel() == AppText.testingLine } as? NSImageView)
-        #expect(line.image != nil)
-        #expect(v.bounds.contains(line.frame))
-        let words = views(v).compactMap { $0 as? NSTextField }
-        #expect(!words.isEmpty && words.allSatisfy { line.frame.minY >= $0.frame.maxY }, "under the card's words (drawn top-down)")
-        let buttons = views(v).compactMap { $0 as? NSButton }
-        #expect(buttons.allSatisfy { $0.frame.minY >= line.frame.maxY }, "above the buttons")
-        #expect(buttons.map(\.title) == [AppText.repairTryAgain, AppText.repairPause, AppText.repairQuit])
+    /// The card sits on a display covered whole, whose cover already draws the line just below the card: the card leaves
+    /// it to the cover, so it shows once, but still reads it aloud, as covers are hidden from assistive tools.
+    @Test(arguments: [true, false])
+    func theRepairCardLeavesTheLineToTheCoverButStillSaysIt(_ shortcut: Bool) throws {
+        let notice = CoverNotice.testing(shortcut: shortcut)
+        let sentence = AppText.testingLine(shortcut: shortcut)
+        for t in [CoverTheme.light, .dark] {
+            let v = RepairCardView.make(cause: .detectorUnavailable, pause: true, theme: t, target: nil, tryAgain: nil, pause: nil, quit: nil,
+                                        notice: notice)
+            #expect(!views(v).contains { ($0.accessibilityLabel() ?? "").hasPrefix("Testing edition") }, "not drawn on the card")
+            let help = try #require(v.accessibilityHelp())
+            #expect(help.contains(sentence), "read aloud by the card")
+            #expect(help.contains(AppText.wayOutLine), "the way out is still read aloud too")
+            // The cover under the card draws it, once.
+            let display = DisplayDescriptor(id: 1, bounds: CGRect(x: 0, y: 0, width: 1280, height: 800))
+            let drawn = CoverDrawing.layers(for: .covered(display, because: .detectorUnavailable), theme: t, scale: 2, notice: notice)
+                .compactMap { $0 as? TestingLineLayer }
+            #expect(drawn.map(\.text) == [sentence], "on the whole-display cover below the card")
+        }
+    }
+
+    /// With the line gone the Testing card is laid out as the release card: the same gap from the divider to the buttons.
+    @Test func theTestingCardIsLaidOutAsTheReleaseCard() {
+        let release = RepairCardView.make(cause: .detectorUnavailable, pause: true, theme: .light, target: nil, tryAgain: nil, pause: nil, quit: nil)
+        let testing = RepairCardView.make(cause: .detectorUnavailable, pause: true, theme: .light, target: nil, tryAgain: nil, pause: nil, quit: nil,
+                                          notice: .testing(shortcut: true))
+        #expect(testing.frame.size == release.frame.size)
+        let frames: (NSView) -> [CGRect] = { v in self.views(v).compactMap { $0 as? NSButton }.map(\.frame) }
+        #expect(frames(testing) == frames(release))
+        let words = views(testing).compactMap { $0 as? NSTextField }
+        #expect(views(testing).compactMap { $0 as? NSButton }.allSatisfy { b in words.allSatisfy { b.frame.minY >= $0.frame.maxY + 18 } },
+                "the buttons sit under the words, past the divider")
     }
 
     /// The first live run: the card's buttons were cut off. Setting a window's content view first sizes the view to the
@@ -131,12 +151,12 @@ import Testing
         let buttons = views(v).compactMap { $0 as? NSButton }
         #expect(buttons.count == 3)
         for b in buttons { #expect(content.bounds.contains(b.frame), "\(b.title) is inside the card") }
-        if testing { #expect(designed.height > 300, "taller than a new panel, which is what cut it off") }
     }
 
     @Test func theReleaseCardHasNoTestingLine() {
         let v = RepairCardView.make(cause: .detectorUnavailable, pause: true, theme: .light, target: nil, tryAgain: nil, pause: nil, quit: nil)
         #expect(!views(v).contains { ($0.accessibilityLabel() ?? "").hasPrefix("Testing edition") })
+        #expect(!(v.accessibilityHelp() ?? "").contains("Testing edition"), "nor reads it aloud")
     }
 
     @Test func theCardSitsOnACoveredDisplayNeverOnOneInUse() {
