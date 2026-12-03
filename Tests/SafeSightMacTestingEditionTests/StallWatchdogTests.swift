@@ -268,7 +268,7 @@ import SafeSightMacCore
         defer { try? FileManager.default.removeItem(at: folder) }
         #expect(StallNote.take(in: folder) == nil)
         let when = Date(timeIntervalSince1970: 1_795_000_000)
-        StallNote.write(when, in: folder)
+        StallNote.leave(when, in: folder)
         let text = try String(contentsOf: folder.appendingPathComponent(StallNote.fileName), encoding: .utf8)
         #expect(text == ISO8601DateFormatter().string(from: when) + "\n")
         #expect(StallNote.take(in: folder) == when)

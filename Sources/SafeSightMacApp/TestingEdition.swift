@@ -75,7 +75,7 @@ final class TestingEditionApp {
         endedItselfAt = StallNote.take()
         let dog = StallWatchdog {
             // A line for the next launch (the time only), then the end. Covers go with the app.
-            StallNote.write(Date())
+            StallNote.leave(Date())
             _exit(0)
         }
         dog.start()
