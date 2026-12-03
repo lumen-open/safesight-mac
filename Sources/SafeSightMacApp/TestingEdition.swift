@@ -73,10 +73,12 @@ final class TestingEditionApp {
         layoutTimer = t
         // The last run's note, if its watchdog ended it: said in the menu and the report, then gone.
         endedItselfAt = StallNote.take()
+        // Opened now, so the end needs only one plain write (StallNote.Pen).
+        let pen = StallNote.open()
         let dog = StallWatchdog {
-            // A line for the next launch (the time only), then the end. Covers go with the app.
-            StallNote.leave(Date())
-            _exit(0)
+            // The time for the next launch, then the end, with a backstop that ends the app even if the note hangs.
+            // Covers go with the app.
+            StallExit.end(leave: { pen?.leave() }, exit: { _exit(0) })
         }
         dog.start()
         stallWatchdog = dog

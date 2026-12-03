@@ -81,12 +81,13 @@ import SafeSightMacCore
             dog = StallWatchdog(clock: { clock.read() }, ask: { main.ask($0) }, activity: activity) { quits.add() }
             dog.setCoverShown(cover)
         }
-        /// A healthy stretch: every second, a check; the main thread answers half a second after it, so the last beat
-        /// is always half a second old when the next check comes.
+        /// A healthy stretch: every second, a check; an idle main queue answers within milliseconds, so the last
+        /// answer is about a second old when the next check comes. It ends just after a check, its question not yet
+        /// answered: the worst moment for a sleep to begin.
         func healthy(seconds: Int) {
             for _ in 0..<seconds {
-                clock.advance(0.5); main.answer()
-                clock.advance(0.5); dog.check()
+                clock.advance(0.01); main.answer()
+                clock.advance(0.99); dog.check()
             }
         }
         /// The main thread blocked: checks go on every `every` seconds and nothing is answered. Returns the checks it
@@ -173,8 +174,10 @@ import SafeSightMacCore
     }
 
     // Every kind of hold-up the process can have: a short sleep, a long one, a paused virtual Mac (minutes), a debugger
-    // (an hour). Going in, the last beat is half a second old; the late check adds one second; so a main thread busy
-    // for up to 6.5 s after wake keeps the app running, and one blocked for 7 s ends it.
+    // (an hour). At worst the sleep begins just after a check, before its question is answered: the last answer is then
+    // about a second old, and the late check adds one more, so a main thread busy for up to 6 s after wake keeps the
+    // app running, and one blocked for 7 s ends it. (When the last question was answered before the sleep, the late
+    // check counts from that answer, and the main thread has about 7 s.)
     @Test func noPauseOfAnyLengthEndsTheAppWhileTheMainThreadComesBackInTime() {
         for pause in [3.0, 9, 81, 600, 3600] {
             for busy in [0, 1, 3, 6, 7] {
@@ -262,17 +265,53 @@ import SafeSightMacCore
         #expect(r.quits.value == 1, "ended after \(checks) checks")
     }
 
-    // The note the watchdog leaves: the time only, read once at the next launch, then gone.
+    // The note the watchdog leaves: opened at launch, the seconds since 1970 written at the end, read once at the next
+    // launch, then gone. A run that ended some other way leaves an empty file, which says nothing.
     @Test func theNoteSaysWhenItEndedItselfOnceAndHoldsNothingElse() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("stallnote-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         #expect(StallNote.take(in: folder) == nil)
-        let when = Date(timeIntervalSince1970: 1_795_000_000)
-        StallNote.leave(when, in: folder)
+        let pen = try #require(StallNote.open(in: folder))
+        #expect(StallNote.take(in: folder) == nil, "opened and never written: says nothing")
+        let again = try #require(StallNote.open(in: folder))
+        _ = pen
+        again.leave(at: 1_795_000_000)
         let text = try String(contentsOf: folder.appendingPathComponent(StallNote.fileName), encoding: .utf8)
-        #expect(text == ISO8601DateFormatter().string(from: when) + "\n")
-        #expect(StallNote.take(in: folder) == when)
+        #expect(text == "1795000000\n")
+        #expect(StallNote.take(in: folder) == Date(timeIntervalSince1970: 1_795_000_000))
         #expect(StallNote.take(in: folder) == nil)
         #expect(StallNote.folder().lastPathComponent == AppText.productName)
+    }
+
+    final class Ended: @unchecked Sendable {
+        let lock = NSLock()
+        var count = 0
+        let done = DispatchSemaphore(value: 0)
+        func end() { lock.withLock { count += 1 }; done.signal() }
+    }
+
+    // The end is certain: a note that never finishes being written does not stop the app ending; the backstop, on a
+    // thread of its own, ends it.
+    @Test func aNoteThatHangsDoesNotStopTheEnd() {
+        let ended = Ended(), stuck = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            StallExit.end(leave: { stuck.wait() }, exit: { ended.end() }, after: 0.05)
+        }
+        #expect(ended.done.wait(timeout: .now() + 5) == .success, "ended although the note hung")
+        stuck.signal()
+    }
+
+    final class Steps: @unchecked Sendable {
+        let lock = NSLock()
+        var steps: [String] = []
+        func add(_ s: String) { lock.withLock { steps.append(s) } }
+        var all: [String] { lock.withLock { steps } }
+    }
+
+    // In the usual case the note is left first, then the app ends at once, without waiting for the backstop.
+    @Test func theNoteIsLeftBeforeTheEnd() {
+        let steps = Steps()
+        StallExit.end(leave: { steps.add("note") }, exit: { steps.add("end") }, after: 5)
+        #expect(steps.all == ["note", "end"])
     }
 }
