@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The repair card: shown above the covers whenever a display is covered whole, so the owner can
 // always see what happened and reach Try again, Pause (practice state only) and Quit. A whole-display
-// cover is never a locked screen. The card holds no word about screen content. It repeats the way out:
-// the keyboard shortcuts that still reach the app underneath.
+// cover is never a locked screen. The card holds no word about screen content. It does not draw the way out
+// (the keyboard shortcuts that still reach the app underneath): the cover shows that just below the card, once.
 //
 // The card never takes the keyboard on its own: it is a non-activating panel that becomes key only if a
 // view needs typing (none does), so ⌘W and ⌘[ keep going to the app underneath even after a click on it.
@@ -29,7 +29,7 @@ public final class RepairCard {
     private var actions: Actions?
     private var shown: (cause: FaultCause, pause: Bool, dark: Bool, notice: CoverNotice?)?
     private var placedOn: UInt32?
-    /// The Testing edition's line, under the way out; nil in the release edition.
+    /// The Testing edition's line, under the divider; nil in the release edition.
     public var notice: CoverNotice?
     public init() {}
 
@@ -185,24 +185,19 @@ public enum RepairCardView {
 
         card.divider = y
         y += 1 + 18
-        // The way out, as on the covers: words and key caps. Read aloud as the plain sentence.
+        // The way out is not drawn here: the whole-display cover under the card already shows it, just below the
+        // card (WayOutPlacement.belowCard), so it appears once. Covers are hidden from assistive tools, so the card
+        // still carries the plain sentence for them to read aloud.
+        card.setAccessibilityHelp(AppText.wayOutLine)
         let scale = NSScreen.main?.backingScaleFactor ?? 2
-        if let (img, size) = WayOutArt.lineImage(.regular, theme: t, scale: scale) ?? WayOutArt.lineImage(.compact, theme: t, scale: scale) {
-            let hint = NSImageView(frame: CGRect(x: pad, y: y, width: min(size.width, inner), height: size.height))
-            hint.image = NSImage(cgImage: img, size: size)
-            hint.imageScaling = .scaleProportionallyDown
-            hint.setAccessibilityLabel(AppText.wayOutLine)
-            card.addSubview(hint)
-            y += size.height + 22
-        }
 
-        // The Testing edition's line, just under the way out and drawn the same way. Read aloud as its sentence.
+        // The Testing edition's line, under the divider, drawn like the lines on the covers. Read aloud as its sentence.
         if case let .testing(shortcut)? = notice {
             let which = WayOutArt.Line.testing(shortcut: shortcut)
             let regular = WayOutArt.lineImage(.regular, theme: t, scale: scale, line: which)
             let fits = regular.map { $0.1.width <= inner } ?? false
             if let (img, size) = fits ? regular : WayOutArt.lineImage(.compact, theme: t, scale: scale, line: which) {
-                let top = y - 12
+                let top = y
                 let line = NSImageView(frame: CGRect(x: pad, y: top, width: min(size.width, inner), height: size.height))
                 line.image = NSImage(cgImage: img, size: size)
                 line.imageScaling = .scaleProportionallyDown

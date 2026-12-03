@@ -103,14 +103,14 @@ import Testing
     func views(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(views) }
 
     @Test(arguments: [CoverTheme.light, .dark])
-    func theRepairCardCarriesTheLineUnderTheWayOut(_ t: CoverTheme) throws {
+    func theRepairCardCarriesTheLineUnderItsWords(_ t: CoverTheme) throws {
         let v = RepairCardView.make(cause: .detectorUnavailable, pause: true, theme: t, target: nil, tryAgain: nil, pause: nil, quit: nil,
                                     notice: .testing(shortcut: true))
-        let way = try #require(views(v).first { $0.accessibilityLabel() == AppText.wayOutLine })
         let line = try #require(views(v).first { $0.accessibilityLabel() == AppText.testingLine } as? NSImageView)
         #expect(line.image != nil)
         #expect(v.bounds.contains(line.frame))
-        #expect(line.frame.minY >= way.frame.maxY, "under the way out (the card is drawn top-down)")
+        let words = views(v).compactMap { $0 as? NSTextField }
+        #expect(!words.isEmpty && words.allSatisfy { line.frame.minY >= $0.frame.maxY }, "under the card's words (drawn top-down)")
         let buttons = views(v).compactMap { $0 as? NSButton }
         #expect(buttons.allSatisfy { $0.frame.minY >= line.frame.maxY }, "above the buttons")
         #expect(buttons.map(\.title) == [AppText.repairTryAgain, AppText.repairPause, AppText.repairQuit])
