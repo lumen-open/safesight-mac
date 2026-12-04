@@ -57,8 +57,8 @@ public enum PracticeState {
     /// (`<rd>.safesightmac.lab.keeper.plist`), counts (register 4e, table "The identity file" [P]).
     public static func isKeeperLaunchFile(_ name: String) -> Bool {
         let n = name.lowercased()
-        return n.hasSuffix(".safesightmac.keeper.plist") || n.hasSuffix(".safesightmac.lab.keeper.plist")
-            || n == "safesightmac.keeper.plist" || n == "safesightmac.lab.keeper.plist"
+        let k = Identifiers.Keeper.self
+        return [k.launchFile, k.labLaunchFile].contains { n == $0 || n.hasSuffix("." + $0) }
     }
 
     public static func read(probe: LaunchFolderProbe = SystemLaunchFolderProbe(), folder: String = launchDaemonFolder) -> PracticeSignal {

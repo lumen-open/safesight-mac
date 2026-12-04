@@ -12,7 +12,7 @@ import Foundation
 import SafeSightMacCore
 
 public enum StallNote {
-    public static let fileName = "ended-itself.txt"
+    public static let fileName = TestingIdentifiers.stallNoteFile
 
     /// The app's own folder: Application Support/<product name> (inside the container when sandboxed).
     public static func folder() -> URL {

@@ -89,6 +89,10 @@ sed -e "s/BUNDLE_ID/$bundle_id/" -e "s/VERSION/$version/g" "$plist" > "$app/Cont
 if [ "$lab" = 1 ]; then
   sed -i '' -e 's#<string>SafeSight Mac Testing</string>#<string>SafeSight Mac Testing LAB</string>#' "$app/Contents/Info.plist"
 fi
+# The licence notices, exactly as the repository holds them: the app shows them under Acknowledgements (Notices.swift).
+mkdir -p "$app/Contents/Resources/notices/LICENSES"
+cp NOTICE LICENSE "$app/Contents/Resources/notices/"
+cp LICENSES/* "$app/Contents/Resources/notices/LICENSES/"
 if [ "$models_wanted" = 1 ]; then
   here=$(pwd)
   packages=$(mktemp -d "${TMPDIR:-/tmp}/safesightmac-packages.XXXXXX")

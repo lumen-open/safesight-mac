@@ -156,13 +156,22 @@ grep -q 'Testing edition: no lock. Quit any time with' "$tmp/strings.txt" || bad
 grep -q '_RegisterEventHotKey' "$tmp/imports.txt" || bad "the emergency quit (RegisterEventHotKey) is missing"
 
 # 3. The bundle: shape, Info.plist, signature and entitlements. Its models, when it has them, may only be the three
-# compiled models, their list and the sealed manifest.
+# compiled models, their list and the sealed manifest. Its licence notices are named one by one and must be the
+# repository's files, byte for byte.
 (cd "$app" && find . -mindepth 1 | sort) > "$tmp/all.txt"
 grep -v '^\./Contents/Resources/models' "$tmp/all.txt" > "$tmp/shape.txt" || true
 grep '^\./Contents/Resources/models' "$tmp/all.txt" > "$tmp/models.txt" || true
-printf '%s\n' ./Contents ./Contents/Info.plist ./Contents/MacOS ./Contents/MacOS/safesight-mac ./Contents/Resources \
-  ./Contents/_CodeSignature ./Contents/_CodeSignature/CodeResources | sort > "$tmp/shape-want.txt"
-diff -u "$tmp/shape-want.txt" "$tmp/shape.txt" || bad "the bundle holds something other than the app itself (no Library, PlugIns, XPCServices, Helpers or Frameworks)"
+{
+  printf '%s\n' ./Contents ./Contents/Info.plist ./Contents/MacOS ./Contents/MacOS/safesight-mac ./Contents/Resources \
+    ./Contents/_CodeSignature ./Contents/_CodeSignature/CodeResources
+  printf '%s\n' ./Contents/Resources/notices ./Contents/Resources/notices/NOTICE ./Contents/Resources/notices/LICENSE \
+    ./Contents/Resources/notices/LICENSES
+  for f in LICENSES/*; do echo "./Contents/Resources/notices/$f"; done
+} | sort > "$tmp/shape-want.txt"
+diff -u "$tmp/shape-want.txt" "$tmp/shape.txt" || bad "the bundle holds something other than the app itself and its licence notices (no Library, PlugIns, XPCServices, Helpers or Frameworks)"
+for f in NOTICE LICENSE LICENSES/*; do
+  cmp -s "$f" "$app/Contents/Resources/notices/$f" || bad "the bundle's copy of $f is missing or differs from the repository's"
+done
 # Today's three models are named on purpose: this is stricter than reading the names from the sealed manifest. A
 # maintainer who brings their own models widens this list by name, in a reviewed change.
 models_ok='^\./Contents/Resources/models(/compiled\.sha256|/bundle-manifest\.json|/(marqo-vit-tiny-384|nsfwjs-mobilenet-v2|bumble-private-detector)'

@@ -12,6 +12,7 @@
 import CryptoKit
 import DetectorCore
 import Foundation
+import SafeSightMacCore
 
 public enum ModelCheckFailure: Error, Equatable, Sendable {
     case malformedList
@@ -45,7 +46,7 @@ public enum WatcherModels {
     }
 
     /// The list of the compiled models' files that make-app.sh writes into the app's models folder.
-    public static let compiledListName = "compiled.sha256"
+    public static let compiledListName = Identifiers.File.compiledModelList
 
     /// A stamp of a hash list: SHA-256 of its entries, one `sha256  path` line each, in order.
     public static func stamp(of hashList: String) throws -> String {

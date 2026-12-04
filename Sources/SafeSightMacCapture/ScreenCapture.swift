@@ -9,6 +9,7 @@
 import CoreGraphics
 import CoreMedia
 import CoreVideo
+import SafeSightMacCore
 import SafeSightMacWatcher
 import Foundation
 import Preprocess
@@ -88,7 +89,7 @@ final class DisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, CaptureSt
         self.sink = sink
         self.generation = generation
         self.stoppedByItself = stoppedByItself
-        self.queue = DispatchQueue(label: "safesightmac.capture.\(display.displayID)", qos: .userInitiated)
+        self.queue = DispatchQueue(label: Identifiers.Queue.capturePrefix + "\(display.displayID)", qos: .userInitiated)
     }
 
     /// True the first time: the stream ends once, by `close` or by itself.

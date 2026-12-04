@@ -11,7 +11,7 @@ import SafeSightMacWatcher
 
 final class LabEventLog: @unchecked Sendable {
     static let shared = LabEventLog()
-    private let queue = DispatchQueue(label: "safesightmac.lab.log", qos: .userInitiated)
+    private let queue = DispatchQueue(label: Identifiers.Queue.labLog, qos: .userInitiated)
     private var handle: FileHandle?
     private var buffer: [String] = []
     /// The log stops growing at this size (a last line says so).
@@ -27,7 +27,7 @@ final class LabEventLog: @unchecked Sendable {
         let folder = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())).appendingPathComponent(AppText.productName, isDirectory: true)
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("lab-events.log")
+        let url = folder.appendingPathComponent(Identifiers.File.labEventLog)
         fm.createFile(atPath: url.path, contents: nil)
         handle = try? FileHandle(forWritingTo: url)
         // A strict timer, so macOS does not put it off to save energy (App Nap can hold ordinary timers back by many

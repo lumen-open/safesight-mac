@@ -12,6 +12,7 @@ import SafeSightMacCapture
 import SafeSightMacCover
 import SafeSightMacWatcher
 import Foundation
+import SafeSightMacCore
 #if SAFESIGHTMAC_LAB
 import LabStandIn
 #endif
@@ -21,7 +22,7 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     private let frames = FrameQueue()
 
     // Judging queue only.
-    private let judgeQueue = DispatchQueue(label: "safesightmac.judge", qos: .userInitiated)
+    private let judgeQueue = DispatchQueue(label: Identifiers.Queue.judge, qos: .userInitiated)
     private var detector: Detector?
     private var pipelines: [UInt32: DisplayPipeline] = [:]
     /// The judged displays, counted on the main thread from the OS's display lists.
@@ -121,11 +122,11 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     /// and Testing builds read models only from inside the app bundle. Lab builds only (never the Testing edition) may
     /// name another folder with `SAFESIGHTMAC_MODELS`, or use models/local in the working folder when the app has none.
     static func modelsFolder() -> URL {
-        let inside = Bundle.main.resourceURL?.appendingPathComponent("models") ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/models")
+        let inside = Bundle.main.resourceURL?.appendingPathComponent(Identifiers.File.modelsFolder) ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/" + Identifiers.File.modelsFolder)
         #if SAFESIGHTMAC_LAB && !SAFESIGHTMAC_TESTING
-        if let p = ProcessInfo.processInfo.environment["SAFESIGHTMAC_MODELS"] { return URL(fileURLWithPath: p) }
+        if let p = ProcessInfo.processInfo.environment[Identifiers.Switch.models] { return URL(fileURLWithPath: p) }
         if FileManager.default.fileExists(atPath: inside.path) { return inside }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("models/local")
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(Identifiers.File.labLocalModels)
         #else
         return inside
         #endif
