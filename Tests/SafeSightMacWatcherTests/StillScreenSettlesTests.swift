@@ -509,12 +509,39 @@ final class CostJudge: Judging {
         #expect(plan.covers(CGRect(x: 300, y: 0, width: 150, height: 400)), "work left unjudged stays blurred")
     }
 
-    /// A window a still look's full pass could not judge with budget waits as judged before, unchanged, for as long as it
-    /// has no budget. (Until the sixth live run it waited `JUDGING_STALL` at most and was then blurred whole: on the virtual
+    /// A window a still look's full pass could not judge with budget waits as judged before, unchanged, while it has no
+    /// budget (up to `KEPT_WHILE_JUDGED_AGAIN`, above). (Until the sixth live run it waited `JUDGING_STALL` at most and was then blurred whole: on the virtual
     /// Mac, where one window is the size of the display, that was the whole display for as long as the budget stayed short.
     /// Rewritten for that change, and stricter on what changes: before, a change in the waiting window was looked at only
     /// as the old test's limit allowed; now the first pixel that changes in it is covered in that same look, and stays
     /// covered with no budget to judge it, and its flagged picture stays covered all along.)
+    /// ...and for `KEPT_WHILE_JUDGED_AGAIN` at most: with the bucket kept empty, it is then blurred until it is judged.
+    /// (`JUDGING_STALL`, 5 s, until the sixth live run.)
+    @Test func aWindowLeftWithoutBudgetIsBlurredAfterTheKeepLimit() {
+        var windows: [WindowInfo] = [], entries: [CostJudge.Entry] = []
+        for k in 0..<4 {
+            let r = PixelRect(x: k * 150, y: 0, w: 150, h: 400)
+            windows.append(WindowInfo(number: UInt32(1 + k), ownerPID: Int32(700 + k), layer: 0, bounds: CGRect(x: r.x, y: r.y, width: r.w, height: r.h)))
+            entries += Self.grid(r, step: 40)
+        }
+        let judge = CostJudge(entries: entries, blindCalls: 0)
+        judge.flagged = [entries[2].rect]
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [], callWallMs: .infinity)
+        let snap = WindowSnapshot(windows: windows, time: 0)
+        let plans = still(p, Fixtures.blank(600, 400), snap, seconds: 20.25 + Register.KEPT_WHILE_JUDGED_AGAIN + 5) { k, _ in
+            if k == 81 { p.lastFullPass = -1000 }          // a full pass at 20.25 s
+            if k == 81 { p.bucket.spend(1000); p.setBudgetShare(0) }   // and from then on, no budget at all
+            return nil
+        }
+        let g = CGRect(x: 160, y: 10, width: 130, height: 380)
+        let limit = Int(Register.KEPT_WHILE_JUDGED_AGAIN * 4)
+        #expect(plans[81...(81 + limit - 4)].allSatisfy { !$0.covers(g) }, "shown as judged before at first")
+        let blurredAt = plans.indices.first { $0 > 81 && plans[$0].covers(g) }
+        #expect(blurredAt != nil, "blurred once it had waited too long without budget")
+        if let b = blurredAt { #expect(Double(b - 81) / 4 <= Register.KEPT_WHILE_JUDGED_AGAIN + 0.5, "blurred after \(Double(b - 81) / 4) s") }
+        if let b = blurredAt { #expect(plans[b...].allSatisfy { $0.covers(g) }, "and stays blurred while it has no budget") }
+    }
+
     @Test func aWindowLeftWithoutBudgetStaysAsJudgedUntilItChanges() {
         var windows: [WindowInfo] = [], entries: [CostJudge.Entry] = []
         for k in 0..<4 {
@@ -541,5 +568,83 @@ final class CostJudge: Judging {
         #expect(plans[141...].allSatisfy { $0.covers(CGRect(x: spot.x, y: spot.y, width: spot.w, height: spot.h)) }, "the change is covered at once, and stays covered unjudged")
         let firstFlagged = plans.firstIndex { $0.covers(flagged, kind: .plain) }
         #expect(firstFlagged != nil && plans[firstFlagged!...].allSatisfy { $0.covers(flagged, kind: .plain) }, "the flagged picture stays covered")
+    }
+
+    /// On a Mac too slow for its dearest entry (about 7 ms a judgement: a whole pass of 400 judgements would take 2.8 s, more
+    /// than half of `JUDGING_STALL`), the saving for it is given up (`againBudget`). What waits on it as judged before is
+    /// then covered once it has waited `KEPT_WHILE_JUDGED_AGAIN`, and stays covered: it is never left in sight for good.
+    @Test func onAMacTooSlowForAnEntryWhatWaitsOnItIsCoveredAtTheKeepLimit() {
+        let full = PixelRect(x: 0, y: 0, w: 600, h: 400)
+        let judge = CostJudge(entries: Self.grid(full, step: 40), blindCalls: 0, wholeCost: { $0 == full ? Register.DETECTOR_CALL_CAP : 2 })
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        let snap = Fixtures.oneWindow(d.bounds)
+        let start = 40  // 10 s: settled with all the budget it wants
+        let wholeKey = CostJudge.Key(pass: .whole, rect: full)
+        let plans = still(p, Fixtures.blank(600, 400), snap, seconds: 10 + Register.KEPT_WHILE_JUDGED_AGAIN + 15) { k, img in
+            guard k == start else { return nil }
+            #expect(p.held.isEmpty, "settled first")
+            p.setBudgetShare(Register.JUDGEMENT_BUDGET)
+            judge.msPerJudgement = 7; p.msPerJudgement = 7; p.callWallMs = Register.JUDGE_CALL_WALL * 1000
+            judge.lastJudged[wholeKey] = nil      // the whole window's pass is to be judged again, on the same pixels
+            p.lastFullPass = -1000                // at a full re-judge, which the next real change (a corner) starts
+            img.pixels[(396 * 600 + 596) * 4] = 9
+            return [PixelRect(x: 592, y: 392, w: 8, h: 8)]
+        }
+        let g = CGRect(x: 100, y: 100, width: 400, height: 200)   // well inside the window (clear of its control band)
+        let limit = Int(Register.KEPT_WHILE_JUDGED_AGAIN * 4)
+        #expect(judge.lastJudged[wholeKey] == nil, "the dear whole pass was never judged on this Mac")
+        #expect(plans[(start + 1)...(start + limit - 4)].allSatisfy { !$0.covers(g) }, "shown as judged before while it waits")
+        let coveredAt = plans.indices.first { $0 > start && plans[$0].covers(g) }
+        #expect(coveredAt != nil, "covered once it had waited too long")
+        if let c = coveredAt {
+            #expect(Double(c - start) / 4 <= Register.KEPT_WHILE_JUDGED_AGAIN + 1, "covered after \(Double(c - start) / 4) s")
+            #expect(plans[c...].allSatisfy { $0.covers(g) }, "and stays covered")
+        }
+    }
+
+    // MARK: Covers judged again by the call that made them (step 3b)
+
+    /// A settled window, then covers put by hand: the calls the next look makes, by area.
+    func callsFor(_ covers: [DisplayPipeline.Held]) -> [PixelRect] {
+        let judge = CostJudge(entries: Self.grid(PixelRect(x: 0, y: 0, w: 600, h: 400), step: 40), blindCalls: 0)
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        let snap = Fixtures.oneWindow(d.bounds)
+        let plans = still(p, Fixtures.blank(600, 400), snap, seconds: 1)
+        #expect(Self.settledAt(plans) != nil && p.held.isEmpty, "settled first")
+        p.held = covers
+        judge.log = []
+        _ = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: 2), snapshot: snap, now: 2)
+        return judge.log.map(\.area)
+    }
+    func near(_ a: PixelRect, _ b: CGRect) -> Bool {
+        abs(CGFloat(a.x) - b.minX) <= 1 && abs(CGFloat(a.y) - b.minY) <= 1 && abs(CGFloat(a.maxX) - b.maxX) <= 1 && abs(CGFloat(a.maxY) - b.maxY) <= 1
+    }
+
+    /// A cover ever found flagged needs its own call, at its own size, every round: never only the call that made it
+    /// (a picture can flag only when looked at closely). A cover never flagged beside it is judged by that call.
+    @Test func aCoverEverFlaggedIsJudgedAtItsOwnSizeNotByItsCall() {
+        let t = JudgeTarget.window(number: 10, ownerPID: 500)
+        let call = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let plain = CGRect(x: 40, y: 40, width: 100, height: 80), flagged = CGRect(x: 300, y: 200, width: 120, height: 90)
+        var a = DisplayPipeline.Held(target: t, rel: plain, whole: false, kind: .plain, clean: 0, fromOverload: true)
+        a.call = call
+        var b = DisplayPipeline.Held(target: t, rel: flagged, whole: false, kind: .plain, clean: 0, fromOverload: true)
+        b.call = call; b.everFlagged = true
+        let calls = callsFor([a, b])
+        #expect(calls.contains { near($0, call) }, "the call that made them: \(calls)")
+        #expect(calls.contains { near($0, flagged) }, "the flagged cover at its own size: \(calls)")
+    }
+
+    /// A cover that is not wholly inside the call that made it (part of it lies outside that area) is judged on its own:
+    /// that call would leave some of its pixels unjudged.
+    @Test func aCoverNotWhollyInsideItsCallIsJudgedOnItsOwn() {
+        let t = JudgeTarget.window(number: 10, ownerPID: 500)
+        let call = CGRect(x: 0, y: 0, width: 350, height: 400)
+        let cover = CGRect(x: 300, y: 100, width: 200, height: 100)
+        var a = DisplayPipeline.Held(target: t, rel: cover, whole: false, kind: .plain, clean: 0, fromOverload: true)
+        a.call = call
+        let calls = callsFor([a])
+        #expect(!calls.contains { near($0, call) }, "not judged by the call it is not inside: \(calls)")
+        #expect(calls.contains { near($0, cover) }, "judged at its own size: \(calls)")
     }
 }

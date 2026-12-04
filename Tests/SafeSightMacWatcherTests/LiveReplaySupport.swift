@@ -133,9 +133,13 @@ final class ReplayJudge: Judging {
     var finderSerial = 0
     var hashedThisFrame: Set<PixelRect> = []
     var lastOverheadMs = 0.0
+    /// The pipeline's own time in the look under way (planning, comparing pixels, motion), charged to the clock before the
+    /// look's first call, so the look's time limit counts it as it does live.
+    var lookOverheadMs = 0.0
     /// A frame with new pixels reached the judge: the exact keys are worked out again (the detector keeps a frame's keys).
     func newFrame() { hashedThisFrame = [] }
     func callCost(_ area: PixelRect) {
+        if lookOverheadMs > 0 { clockNs += UInt64(lookOverheadMs * 1_000_000); lookOverheadMs = 0 }
         let a = Double(area.w * area.h) / 10_000
         var ms = msPerCall
         if !hashedThisFrame.contains(area) { ms += a * hashMsPer10kPixels; hashedThisFrame.insert(area) }
@@ -210,8 +214,19 @@ final class ReplayJudge: Judging {
                             nextCost: nextCost, secondChecksLeft: w)
     }
 
+    /// Real time spent in this fake judge (nanoseconds), to tell the pipeline's own time from it on the machine running.
+    var realNs: UInt64 = 0
+    func timed<T>(_ f: () -> T) -> T {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        defer { realNs += DispatchTime.now().uptimeNanoseconds - t0 }
+        return f()
+    }
+
     func judgeArea(_ frame: RGBAImage, context: JudgeContext, within area: PixelRect, budget: Int,
                    progress: ((JudgeProgress) -> Void)?) -> FrameVerdict {
+        timed { judgeAreaTimed(frame, context: context, within: area, budget: budget) }
+    }
+    func judgeAreaTimed(_ frame: RGBAImage, context: JudgeContext, within area: PixelRect, budget: Int) -> FrameVerdict {
         let all = tasks(area, context)
         callCost(area)
         var v = run(all, budget: budget)
@@ -225,6 +240,9 @@ final class ReplayJudge: Judging {
     }
 
     func checkAgainInBackground(_ frame: RGBAImage, context: JudgeContext, within area: PixelRect, budget: Int) -> FrameVerdict? {
+        timed { checkAgainTimed(context: context, within: area, budget: budget) }
+    }
+    func checkAgainTimed(context: JudgeContext, within area: PixelRect, budget: Int) -> FrameVerdict? {
         callCost(area)
         var v = run(tasks(area, context), budget: budget, only: { self.waiting($0.key) })
         v.overheadMs = lastOverheadMs
@@ -233,8 +251,10 @@ final class ReplayJudge: Judging {
     }
 
     func pictureRegions(_ frame: RGBAImage, within area: PixelRect) -> [PixelRect]? {
-        callCost(area)
-        return pictures.compactMap { p in p.rect.intersection(area).flatMap { min($0.w, $0.h) >= 10 ? $0 : nil } }
+        timed {
+            callCost(area)
+            return pictures.compactMap { p in p.rect.intersection(area).flatMap { min($0.w, $0.h) >= 10 ? $0 : nil } }
+        }
     }
     func setRule(_ rule: DetectorRule) {}
 }
@@ -351,10 +371,13 @@ final class LiveReplay {
     var img: RGBAImage
     var snap: WindowSnapshot
     var idlePerSecond = 25.0
+    /// The pipeline's own real time per look on the machine running the replay (outside the fake judge), by kind of frame.
+    var ownMsComplete: [Double] = [], ownMsIdle: [Double] = []
     /// Prints every judge call made from `traceFrom` to `traceTo` (debugging).
     var traceFrom = Double.infinity, traceTo = Double.infinity
     /// The pipeline's own time per look outside the judge (planning, comparing pixels, motion): measured live as the
-    /// constant part of a look's time (about 13 ms for a look at a still screen, 50 ms for a frame with new pixels).
+    /// constant part of a look's time (about 13 ms for a look at a still screen, 50 ms for a frame with new pixels), with
+    /// the sixth run's code. It is charged before the look's first call, so it counts against the look's time limit.
     var lookMs = 13.0, newPixelsMs = 50.0
     /// When the judging queue is free again.
     var freeAt = 0.0
@@ -418,16 +441,27 @@ final class LiveReplay {
         judge.now = t
         let c0 = judge.clockNs, j0 = judge.judgements, calls0 = judge.calls
         let runs0 = p.runSerial
+        // The pipeline's own time, before the first call (where it mostly goes: the window split, comparing pixels, motion).
+        judge.lookOverheadMs = f.status == .complete ? newPixelsMs : lookMs
         var earlyMax = 0.0
         judge.trace = t >= traceFrom && t < traceTo
         if judge.trace { print(String(format: "  look %.3f %@ tok %.1f", t, f.status == .complete ? "complete" : "idle", p.bucket.tokens)) }
+        let real0 = DispatchTime.now().uptimeNanoseconds, judgeReal0 = judge.realNs
+        defer {
+            if p.runSerial != runs0 {
+                let own = Double(DispatchTime.now().uptimeNanoseconds - real0 - (judge.realNs - judgeReal0)) / 1e6
+                if f.status == .complete { ownMsComplete.append(own) } else { ownMsIdle.append(own) }
+            }
+        }
         let plan = p.process(f, snapshot: snap, now: t, provisional: { e in
             earlyMax = max(earlyMax, LiveReplay.share(e))
             self.check(e, at: t + Double(self.judge.clockNs - c0) / 1e9)
         })
         let look = p.runSerial != runs0
         var ms = Double(judge.clockNs - c0) / 1e6
-        if look { ms += f.status == .complete ? newPixelsMs : lookMs }
+        // A look that made no call still took its own time; a frame that made no look took none.
+        if look { ms += judge.lookOverheadMs }
+        judge.lookOverheadMs = 0
         busyMs += ms
         freeAt = t + ms / 1000
         check(plan, at: freeAt)

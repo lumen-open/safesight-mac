@@ -78,12 +78,15 @@ public enum EnergyBudget {
     /// The quarter-second check is the only timer at a settled screen: 240 wake-ups a minute.
     public static let SETTLED_TIMER_WAKEUPS_PER_MINUTE = Int(60 / Register.TICK)
     /// Judgements charged to the budget over a still screen's settling: the judging budget, never more (the bucket's
-    /// first burst aside), in every mode.
-    public static func settlingJudgements(seconds: TimeInterval) -> Double {
-        Register.JUDGEMENT_BUDGET * seconds + Register.JUDGEMENT_BURST
+    /// first burst aside). At full power the budget comes in `DisplayPipeline.settlingBoost` times faster while covers
+    /// that can lift wait or work is left over on a still screen, for as long as that makes progress
+    /// (`DisplayPipeline.settleWithoutProgress`); on battery and in Low Power Mode, never.
+    public static func settlingJudgements(seconds: TimeInterval, mode: EnergyMode = .full) -> Double {
+        Register.JUDGEMENT_BUDGET * (mode == .full ? DisplayPipeline.settlingBoost : 1) * seconds + Register.JUDGEMENT_BURST
     }
-    /// Looks a minute while a still screen settles: never more than one a tick. While nothing but covers waits, one a
-    /// second (`EnergyMode.lookEvery`); new pictures left over and background clean checks keep the tick's pace.
+    /// Looks a minute while a still screen settles: never more than one a tick. At full power, one a tick while covers
+    /// that can lift wait (`DisplayPipeline.looksEveryTick`); on battery and in Low Power Mode, while nothing but covers
+    /// waits, one every `EnergyMode.lookEvery`. New pictures left over and background clean checks keep the tick's pace.
     public static let SETTLING_LOOKS_PER_MINUTE = Int(60 / Register.TICK)
     /// The harness's still desktop settles within this long at full power and on battery (measured: 222 to 281 s since a
     /// picture needs three clean checks; 156 s with two)...
@@ -104,7 +107,8 @@ public enum EnergyBudget {
     public static var summary: [String: Any] {
         ["settledJudgementsPerMinute": SETTLED_JUDGEMENTS_PER_MINUTE, "settledLooksPerMinute": SETTLED_LOOKS_PER_MINUTE,
          "settledTimerWakeupsPerMinute": SETTLED_TIMER_WAKEUPS_PER_MINUTE,
-         "settlingJudgementsPerSecond": Register.JUDGEMENT_BUDGET, "settlingBurst": Register.JUDGEMENT_BURST,
+         "settlingJudgementsPerSecond": Register.JUDGEMENT_BUDGET, "settlingBoostAtFullPower": DisplayPipeline.settlingBoost,
+         "settlingBurst": Register.JUDGEMENT_BURST,
          "settlingLooksPerMinute": SETTLING_LOOKS_PER_MINUTE,
          "settleWithinSeconds": Dictionary(uniqueKeysWithValues: EnergyMode.allCases.map { ($0.rawValue, settleWithin($0)) }), "settlingCpuSecondsPerMinute": SETTLING_CPU_SECONDS_PER_MINUTE,
          "reloadCpuSeconds": RELOAD_CPU_SECONDS, "videoCpuShareOfOneCore": VIDEO_CPU_SHARE, "frameCopyCpuMs2880x1800": FRAME_COPY_CPU_MS]

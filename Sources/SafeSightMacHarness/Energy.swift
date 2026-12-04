@@ -160,7 +160,7 @@ enum Energy {
             // The next tick at which the app's own pace (`LookPace`) asks for a look.
             let tick = Register.TICK
             var next = (t / tick).rounded(.up) * tick
-            while LookPace.due(now: next, mode: mode, wants: [1], leftOver: p.hasLeftOverWork ? [1] : [], lastAt: [1: lastLook],
+            while LookPace.due(now: next, mode: mode, wants: [1], leftOver: p.looksEveryTick ? [1] : [], lastAt: [1: lastLook],
                                busy: [], waiting: [], holding: false).offered.isEmpty { next += tick }
             t = next
             lastLook = t
@@ -176,7 +176,9 @@ enum Energy {
     static func makePipeline(_ display: DisplayDescriptor, _ d: Detector, mode: EnergyMode) -> DisplayPipeline {
         let w = BudgetWatch(d)
         watch = w
-        return DisplayPipeline(display: display, judger: w, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [])
+        let p = DisplayPipeline(display: display, judger: w, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [])
+        p.energyMode = mode   // as `WatcherController.setEnergy` tells the app's pipelines
+        return p
     }
 
     static func map(_ display: DisplayDescriptor, _ img: RGBAImage, scale: CGFloat) -> CaptureMap {
@@ -231,7 +233,7 @@ enum Energy {
                      settling.cpu / max(settledAt ?? s.maxSettleSeconds, 1) * 60, resting.judgements, wanted))
         let b = EnergyBudget.settleWithin(s.power)
         if settledAt == nil || settledAt! > b { over.append("still: settled at \(settledAt.map { "\($0) s" } ?? "never"), budget \(b) s") }
-        let ceiling = EnergyBudget.settlingJudgements(seconds: settledAt ?? s.maxSettleSeconds)
+        let ceiling = EnergyBudget.settlingJudgements(seconds: settledAt ?? s.maxSettleSeconds, mode: s.power)
         if Double(settling.budgetUnits) > ceiling { over.append("still: \(settling.budgetUnits) judgements charged while settling, budget \(Int(ceiling))") }
         let looksPerMin = Double(settling.looks) / max(settledAt ?? s.maxSettleSeconds, 1) * 60
         if looksPerMin > Double(EnergyBudget.SETTLING_LOOKS_PER_MINUTE) { over.append("still: \(Int(looksPerMin)) looks a minute while settling") }

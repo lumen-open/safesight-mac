@@ -197,7 +197,26 @@ final class TimedScript: Judging {
         #expect(plan.covers(CGRect(x: 380, y: 80, width: 30, height: 30)), "blurred until judged: \(plan.items.map(\.rect))")
     }
 
-    /// A part left waiting stays as judged before for as long as its pixels stay as they were, however long the window
+    /// A part left waiting longer than `KEPT_WHILE_JUDGED_AGAIN` is blurred until judged, however unchanged it is.
+    /// (`JUDGING_STALL`, 5 s, until the sixth live run; the bound itself is as strict as it was.)
+    @Test func aPartWaitingTooLongIsBlurred() {
+        let (p, _, img0, snap) = busyRig([left, right])
+        var img = img0
+        var t = 31.0, k = 0
+        var plan = p.lastPlan
+        while t < 31 + Register.KEPT_WHILE_JUDGED_AGAIN + 1 {
+            k += 1
+            Fixtures.paint(&img, change, channel: nil, seed: UInt32(10 + k % 200))
+            plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [change], t: t), snapshot: snap, now: t)
+            if plan.touches(rightArea) { break }
+            t += 0.3
+        }
+        #expect(plan.touches(rightArea), "blurred once it has waited past KEPT_WHILE_JUDGED_AGAIN (at \(t - 31) s)")
+        #expect(t - 31 >= Register.KEPT_WHILE_JUDGED_AGAIN - 0.31, "and not before: \(t - 31) s")
+    }
+
+    /// A part left waiting stays as judged before while its pixels stay as they were (up to `KEPT_WHILE_JUDGED_AGAIN`,
+    /// above), however long the window
     /// beside it keeps it waiting; the first change in it is blurred in that same look. (Until the sixth live run a part
     /// waiting longer than `JUDGING_STALL` was blurred whole, however unchanged: rewritten for that change, and stricter on
     /// what changes, which is now checked at a look long past the old limit.)
