@@ -48,6 +48,20 @@ extension ScreenSim {
         }.max() ?? 0
     }
 
+    /// The share of time from `from` to `to` during which anything covered part of `r` (or the display was covered whole).
+    func timeTouching(_ r: CGRect, from: Double, to: Double) -> Double {
+        var hit = 0.0, span = 0.0
+        let ps = plans
+        let inner = r.insetBy(dx: 0.5, dy: 0.5)
+        for k in ps.indices where ps[k].t >= from && ps[k].t < to {
+            let end = k + 1 < ps.count ? min(ps[k + 1].t, to) : to
+            let dt = max(0, end - ps[k].t)
+            if ps[k].plan.wholeDisplay != nil || ps[k].plan.items.contains(where: { $0.rect.intersects(inner) }) { hit += dt }
+            span += dt
+        }
+        return span > 0 ? hit / span : 0
+    }
+
     /// The share of time from `from` to `to` during which more than `over` of the display was covered.
     func timeOver(_ over: Double, from: Double, to: Double) -> Double {
         var hit = 0.0, span = 0.0
@@ -72,6 +86,8 @@ struct SustainedFigures {
     var restShare = 0.0
     var wholeDisplayShare = 0.0
     var fullPasses = 0, fullFinished = 0
+    /// When the change started and stopped (simulated seconds).
+    var start = 0.0, stop = 0.0
     var line: String {
         String(format: "largest %.0f%% of the display while it changed, %.0f%% after, mean share %.2f, time over half %.2f, settle %@, rest share %.2f, display-sized %.2f, full passes %d finished %d",
                Double(largest) / (1024 * 768) * 100, Double(largestAfter) / (1024 * 768) * 100, meanShare, overHalf, settle.map { String(format: "%.1f s", $0) } ?? "never", restShare, wholeDisplayShare, fullPasses, fullFinished)
@@ -140,6 +156,7 @@ struct SustainedFigures {
             }
         }
         let stop = sim.t
+        f.start = start; f.stop = stop
         f.largest = sim.largest(from: start, to: stop)
         f.meanShare = sim.meanShare(from: start, to: stop)
         f.overHalf = sim.timeOver(0.5, from: start, to: stop)
@@ -183,13 +200,30 @@ struct SustainedFigures {
         if exact { #expect(f.settle.map { $0 <= 450 } ?? false, "settles within 450 s: \(f.line)") }
     }
 
+    /// Places on the page far from the video, for what stays in sight while it plays.
+    static let farFromVideo: [(String, CGRect)] = [("top left", CGRect(x: 16, y: 120, width: 140, height: 60)),
+                                                    ("top right", CGRect(x: 880, y: 120, width: 120, height: 60)),
+                                                    ("bottom left", CGRect(x: 16, y: 600, width: 140, height: 80)),
+                                                    ("bottom right", CGRect(x: 880, y: 600, width: 120, height: 80)),
+                                                    ("dock", CGRect(x: 200, y: 716, width: 300, height: 40))]
+
     @Test(arguments: [true, false]) func aVideoPlaying(exact: Bool) {
-        let (_, f) = videoRun(exact: exact)
-        print("VIDEO \(exact ? "exact" : "as written") \(f.line)")
+        let (sim, f) = videoRun(exact: exact)
+        let far = Self.farFromVideo.map { ($0.0, sim.timeTouching($0.1, from: f.start, to: f.stop)) }
+        print("VIDEO \(exact ? "exact" : "as written") \(f.line); covered far from the video: \(far.map { String(format: "%@ %.2f", $0.0, $0.1) })")
         #expect(f.settle != nil, "settles once the video stops")
-        // With exact entries no cover is larger than a quarter of the display while it plays (the display was covered
-        // whole after the first full re-judge before only what a call left unjudged was left for later).
-        if exact { #expect(f.largest < 1024 * 768 / 4, "no cover near the display's size: \(f.line)") }
+        guard exact else { return }
+        // What a playing video should cost the rest of the screen, with exact entries. This replaced "no single cover over a
+        // quarter of the display" (pull request 41): main passed it with the largest cover at 8% while covering, on
+        // average, 89% of the display, and more than 90% of it for 82% of the time, under many 256-point slice covers.
+        // That bound measured the size of one cover, not what was hidden. Main fails these; this branch passes them.
+        #expect(f.meanShare <= 0.70, "on average at most 70% of the display covered while it plays: \(f.line)")
+        #expect(f.wholeDisplayShare <= 0.05, "more than 90% of the display covered at most 5% of the time: \(f.line)")
+        // A frame of the video left unjudged is covered at its own size, and nothing is covered larger than that.
+        #expect(Double(f.largest) <= 1.1 * Double(video.w * video.h), "no cover larger than the video: \(f.line)")
+        // Far from the video, the page stays in sight.
+        let topLeft = far[0].1
+        #expect(topLeft <= 0.05, "the page's top left corner is in sight at least 95% of the time: \(far)")
     }
 
     /// Draws a second: every plan handed to the drawing during the scroll, against those the drawing would draw.

@@ -7,6 +7,7 @@ ScoringModel.flagScores(_:): Float
 # Times, in milliseconds or seconds: how long judging took, or how long until something is judged again.
 DetectorConfig.rejudgeAfter: TimeInterval
 Detector.warmUp(limit:): TimeInterval
+FrameVerdict.overheadMs: Double
 JudgeProgress.found(pending:coveredByCache:estimatedMs:): Double
 JudgeTimings.cacheMs: Double
 JudgeTimings.decisionMs: Double
