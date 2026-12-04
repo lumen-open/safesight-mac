@@ -197,21 +197,27 @@ final class TimedScript: Judging {
         #expect(plan.covers(CGRect(x: 380, y: 80, width: 30, height: 30)), "blurred until judged: \(plan.items.map(\.rect))")
     }
 
-    /// A part left waiting longer than `JUDGING_STALL` is blurred until judged, however unchanged it is.
-    @Test func aPartWaitingTooLongIsBlurred() {
+    /// A part left waiting stays as judged before for as long as its pixels stay as they were, however long the window
+    /// beside it keeps it waiting; the first change in it is blurred in that same look. (Until the sixth live run a part
+    /// waiting longer than `JUDGING_STALL` was blurred whole, however unchanged: rewritten for that change, and stricter on
+    /// what changes, which is now checked at a look long past the old limit.)
+    @Test func aPartWaitingLongStaysAsJudgedUntilItChanges() {
         let (p, _, img0, snap) = busyRig([left, right])
         var img = img0
-        var t = 31.0, k = 0
-        var plan = p.lastPlan
-        while t < 31 + Register.JUDGING_STALL + 1 {
+        var t = 31.0, k = 0, touched = false
+        while t < 31 + 3 * Register.JUDGING_STALL {
             k += 1
             Fixtures.paint(&img, change, channel: nil, seed: UInt32(10 + k))
-            plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [change], t: t), snapshot: snap, now: t)
-            if plan.touches(rightArea) { break }
+            let plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [change], t: t), snapshot: snap, now: t)
+            touched = touched || plan.touches(rightArea)
             t += 0.3
         }
-        #expect(plan.touches(rightArea), "blurred once it has waited past JUDGING_STALL (at \(t - 31) s)")
-        #expect(t - 31 >= Register.JUDGING_STALL - 0.31, "and not before: \(t - 31) s")
+        #expect(!touched, "the unchanged part waits as judged before")
+        let spot = PixelRect(x: 400, y: 200, w: 20, h: 20)
+        Fixtures.paint(&img, spot, channel: nil, seed: 77)
+        Fixtures.paint(&img, change, channel: nil, seed: 78)
+        let plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [change, spot], t: t), snapshot: snap, now: t)
+        #expect(plan.covers(CGRect(x: spot.x, y: spot.y, width: spot.w, height: spot.h)), "a change in it is blurred at once: \(plan.items.map(\.rect))")
     }
 
     /// A part the frame reports as changed is new content: it is blurred until judged even when its pixels turn out the same

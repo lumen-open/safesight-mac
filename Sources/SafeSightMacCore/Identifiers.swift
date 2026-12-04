@@ -76,6 +76,8 @@ public enum Identifiers {
         #if SAFESIGHTMAC_LAB
         /// Lab builds only: the event log, in the app's Application Support folder.
         public static let labEventLog = "lab-events.log"
+        /// Lab builds only: the previous launch's event log, kept for one more launch.
+        public static let labEventLogPrevious = "lab-events.prev.log"
         #endif
     }
 }

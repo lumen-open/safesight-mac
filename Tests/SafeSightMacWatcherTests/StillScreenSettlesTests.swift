@@ -99,6 +99,12 @@ final class CostJudge: Judging {
                             modelFaults: faultsHere, nextCost: nextCost)
     }
     func setRule(_ rule: DetectorRule) {}
+
+    /// The pixels in `r` changed: every entry over them is new to the judge (the detector's keys are the pixels), never
+    /// "judged earlier".
+    func changed(_ r: PixelRect) {
+        for k in lastJudged.keys where k.rect.intersects(r) { lastJudged[k] = nil }
+    }
 }
 
 @Suite struct StillScreenSettlesTests {
@@ -207,8 +213,10 @@ final class CostJudge: Judging {
         let plans = still(p, Fixtures.blank(600, 400), Fixtures.oneWindow(d.bounds), seconds: 300)
         let at = Self.settledAt(plans)
         #expect(at != nil, "settled; held \(p.heldLines)")
-        // Four rounds of every picture (two judgements each) at 40 a second, after the bucket's first 400.
-        let least = (Double(4 * 2 * judge.entries.count) - Register.JUDGEMENT_BURST) / Register.JUDGEMENT_BUDGET
+        // Four rounds of every picture (two judgements each) at the rate the budget comes in while covers wait to lift
+        // (`settlingBoost` times 40 a second since the sixth live run), after the bucket's first 400. The evidence asked
+        // for is the same: every picture judged clean four times, below.
+        let least = (Double(4 * 2 * judge.entries.count) - Register.JUDGEMENT_BURST) / (Register.JUDGEMENT_BUDGET * DisplayPipeline.settlingBoost)
         if let at { #expect(at >= least * 0.9, "not before four whole rounds: settled at \(at) s, four rounds need about \(least) s") }
         #expect(judge.judgedCount.values.allSatisfy { $0 >= Register.VIDEO_VOTE }, "every picture judged clean four times before the lift")
         #expect(!p.needsAnotherLook)
@@ -269,14 +277,18 @@ final class CostJudge: Judging {
             p.held.filter { p.fullRect($0, snap, p.visibleByTarget(snap))?.intersects(g) ?? false }.map(\.clean).max() ?? -1
         }
         var before = -1, after = -1
-        let changeAt = 160
+        // The change comes at the first look at which the cover over the spot has gathered a clean judgement (at a fixed 40 s
+        // before the sixth live run's fixes; the covers now lift sooner than that).
+        var changeAt = Int.max
         let plans = still(p, Fixtures.blank(600, 400), snap, seconds: 120) { k, img in
-            if k == changeAt + 1 { after = countOverSpot() }
-            guard k == changeAt else { return nil }
+            if changeAt != .max, k == changeAt + 1 { after = countOverSpot() }
+            guard changeAt == .max, countOverSpot() >= 1 else { return nil }
+            changeAt = k
             before = countOverSpot()
             img.pixels[(spot.y * 600 + spot.x) * 4] = 7
             return [spot]
         }
+        guard changeAt < plans.count - 8 else { Issue.record("no cover over the spot gathered a clean judgement"); return }
         #expect(before > 0, "clean judgements were gathered over the spot before the change: \(before)")
         #expect(after >= 0 && after < before && after <= 1, "the change started the count again: \(before) before, \(after) after")
         // Four new rounds take far longer than the next few looks: still covered just after.
@@ -497,9 +509,13 @@ final class CostJudge: Judging {
         #expect(plan.covers(CGRect(x: 300, y: 0, width: 150, height: 400)), "work left unjudged stays blurred")
     }
 
-    /// A window a still look's full pass could not judge with budget waits as judged before for `JUDGING_STALL` at most:
-    /// with the bucket kept empty, it is then blurred until it is judged.
-    @Test func aWindowLeftWithoutBudgetIsBlurredAfterTheStallLimit() {
+    /// A window a still look's full pass could not judge with budget waits as judged before, unchanged, for as long as it
+    /// has no budget. (Until the sixth live run it waited `JUDGING_STALL` at most and was then blurred whole: on the virtual
+    /// Mac, where one window is the size of the display, that was the whole display for as long as the budget stayed short.
+    /// Rewritten for that change, and stricter on what changes: before, a change in the waiting window was looked at only
+    /// as the old test's limit allowed; now the first pixel that changes in it is covered in that same look, and stays
+    /// covered with no budget to judge it, and its flagged picture stays covered all along.)
+    @Test func aWindowLeftWithoutBudgetStaysAsJudgedUntilItChanges() {
         var windows: [WindowInfo] = [], entries: [CostJudge.Entry] = []
         for k in 0..<4 {
             let r = PixelRect(x: k * 150, y: 0, w: 150, h: 400)
@@ -510,15 +526,20 @@ final class CostJudge: Judging {
         judge.flagged = [entries[2].rect]
         let p = DisplayPipeline(display: d, judger: judge, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [], callWallMs: .infinity)
         let snap = WindowSnapshot(windows: windows, time: 0)
-        let plans = still(p, Fixtures.blank(600, 400), snap, seconds: 30) { k, _ in
+        let spot = PixelRect(x: 200, y: 200, w: 8, h: 8)
+        let plans = still(p, Fixtures.blank(600, 400), snap, seconds: 40) { k, img in
             if k == 81 { p.lastFullPass = -1000 }          // a full pass at 20.25 s
             if k == 81 { p.bucket.spend(1000); p.setBudgetShare(0) }   // and from then on, no budget at all
-            return nil
+            guard k == 141 else { return nil }             // 15 s later, three times the old limit, a change in it
+            Fixtures.paint(&img, spot, channel: nil, seed: 31)
+            judge.changed(spot)
+            return [spot]
         }
         let g = CGRect(x: 160, y: 10, width: 130, height: 380)
-        #expect(plans[81...96].allSatisfy { !$0.covers(g) }, "shown as judged before at first")
-        let blurredAt = plans.indices.first { $0 > 81 && plans[$0].covers(g) }
-        #expect(blurredAt != nil, "blurred once it had waited too long without budget")
-        if let b = blurredAt { #expect(Double(b - 81) / 4 <= Register.JUDGING_STALL + 0.5, "blurred after \(Double(b - 81) / 4) s") }
+        let flagged = CGRect(x: entries[2].rect.x, y: entries[2].rect.y, width: entries[2].rect.w, height: entries[2].rect.h)
+        #expect(plans[81...140].allSatisfy { !$0.covers(g) }, "shown as judged before, unchanged, for 15 s without budget")
+        #expect(plans[141...].allSatisfy { $0.covers(CGRect(x: spot.x, y: spot.y, width: spot.w, height: spot.h)) }, "the change is covered at once, and stays covered unjudged")
+        let firstFlagged = plans.firstIndex { $0.covers(flagged, kind: .plain) }
+        #expect(firstFlagged != nil && plans[firstFlagged!...].allSatisfy { $0.covers(flagged, kind: .plain) }, "the flagged picture stays covered")
     }
 }

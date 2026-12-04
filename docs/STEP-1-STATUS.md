@@ -136,7 +136,7 @@ Found then, and changed since (20 November): an authorization prompt (`SecurityA
 
 ## Covers under load (pull request 41)
 
-**Ruled by the founder on 4 December 2026: allowed.** When the 30-second full re-judge, or any call, has no budget left for an entry, the part of it that is unchanged and was in sight in the last plan now stays in sight for up to `JUDGING_STALL` (5 s). Meanwhile the entry is judged again at every tick, and only the rest of it is covered. Before, it was covered at once. Those pixels were judged before, but possibly only in smaller pieces, not at the whole pass's scale. The behaviour sits behind one switch, `DisplayPipeline.leavesShownWhenOutOfTime`, which is on: set it to false to go back.
+**Ruled by the founder on 4 December 2026: allowed.** When the 30-second full re-judge, or any call, has no budget left for an entry, the part of it that is unchanged and was in sight in the last plan now stays in sight for up to `JUDGING_STALL` (5 s; since the sixth run's replay, for as long as it does not change: see below). Meanwhile the entry is judged again at every tick, and only the rest of it is covered. Before, it was covered at once. Those pixels were judged before, but possibly only in smaller pieces, not at the whole pass's scale. The behaviour sits behind one switch, `DisplayPipeline.leavesShownWhenOutOfTime`, which is on: set it to false to go back.
 
 When a call runs out of judgements, what it left unjudged now covers only the parts that could show anything not judged before. That means blocks that changed, were not in sight in the last plan, or are touched by a change in the window list. A part that shows exactly what was judged and shown before is judged again at a later look and stays as it was meanwhile, for at most `JUDGING_STALL`. The estimate of what one judgement costs no longer counts what each call costs whatever it judges.
 
@@ -179,6 +179,48 @@ The trade: less of the display is hidden while a video plays and when something 
 1. **Keep a reserve while the screen changes.** Stop spending the bucket on keeping the screen in sight below, say, 200 judgements. After a stop the covers lift about 5 s sooner; while a video plays or a page scrolls, more of the screen is covered, part of the way back to main.
 2. **Let the background clean checks start sooner once nothing is covered.** They now wait for half the bucket. Starting them earlier changes nothing on screen (nothing is drawn by then) and ends the looks about 5 s sooner, but it spends judging budget that the half-bucket rule keeps back for a new change.
 3. **Tell the judge which entries a cover's round already holds,** so stacked covers stop judging the same borderline picture again. Fewer judgements after a stop, at the cost of a wider judging interface.
+
+## The sixth live run, replayed (4 December 2026)
+
+The sixth live run in the virtual Mac covered nearly the whole display for minutes after launch, held a large cover over an unchanging screen with the bucket at 0, covered 72% of the display for a change of 14 blocks, and kept covers up through a strip redrawn once a second. The run is now replayed off the screen (`LiveReplay` in the tests): frames at 2x with the `cap` lines' times and changed areas, the logged window list (Notification Center's and the Dock's windows the size of the display, in front of every app), and a judge with the detector's entries, order of work, slices, clean-cache rule and the logged costs (about 6 ms a judgement). Synthetic rectangles only.
+
+**How close it is.** With the rules as they were for the run (`rulesBeforeRunSix`), session 2 spends 40 judgements a second (live: 40), the bucket stays at 0 (live: 0 to 1), it looks about 6 times a second (live: 5 to 6), the judging queue is busy 33 to 40% of the time (live: 29 to 39%), and the display is 0.99 covered and then held by the same Notification Center whole-pass cover (0.958). It first clears at 220 s (live: 160 s). With borderline pictures, the replay never clears, as live sessions did. The result depends on the screen's content, which the log does not hold. So the replay is a family of variants that each reproduce one symptom, not one exact curve: `LiveReplayTests` pins the symptoms with the old rules and the targets with the new ones.
+
+**The three mechanisms.**
+
+1. **Covers judged one by one could not lift (the long cover at launch).** Each cover made for entries left unjudged was judged again at its own size. That made new entries (its own whole pass, pictures cut to it) that needed their own clean rounds. Replayed: 18,859 such calls in 160 s (118 a second), two thirds of them given less than 2 judgements, taking 73% of all judgements. Notification Center's call needs 656 judgements a round (1,464 with lines of text on a page), and lifting takes about three rounds: 49 s and 110 s at 40 a second if nothing else were judged.
+2. **The bounding box of two far-apart changes (the 14 blocks).** One call per window covers the bounding box of its changes, and with Notification Center's window in front of everything, that is the bounding box on the display. The early blur of a large change used that box (0.90 of the display replayed, 0.717 live). After `JUDGING_STALL` the unjudged whole pass of the box covered it whole too.
+3. **Small repeated changes reset large covers (the strip).** A redraw under a cover much larger than itself (a Dock-wide cover, slice covers) starts that cover's count again. With the bucket empty, such covers never finished a round between redraws, and kept the bucket empty.
+
+**What changed.**
+
+- Covers made by one call are judged again by one call over that call's area, with the window's slices (step 3b), served longest-waiting first. Each cover is counted by the call that made it, the same rule as `countCleanJudgements`.
+- Content judged and shown before stays shown, unchanged, for as long as it does not change: `JUDGING_STALL` no longer turns it into a cover. Any change to it is covered as before.
+- The early blur covers the changed rectangles, not their bounding box.
+- At full power only, the budget comes in 2.5 times faster (`settlingBoost`) while a never-flagged cover whose content has held still for 2 s waits, while parts judged before wait to be judged again, or, once the screen has held still for 2 s, while new pictures wait. Looks come every tick meanwhile. An unchanging, settled screen costs what it did: nothing.
+
+**Measured in the replay** (`LiveReplayTests`; before means `rulesBeforeRunSix`):
+
+| Target | Before | Now |
+|---|---|---|
+| Still desktop clear after launch (60 s, stretch 30 s) | 125 s; 274 s with borderline pictures | 20 s; 23 s |
+| Session 2 under half covered | 220 s; never with text rows or borderline pictures | 26 to 28 s; 50 to 73 s |
+| 14 blocks: covered at most (a few percent), clear within 5 s | 0.90 | 0.012, clear within 5 s |
+| Strip through a few states: own area, under 15% of a core | | own area at most, 2.5% |
+| Strip of new content: own area, under 15% of a core | 25% | own area at most, 25% (missed) |
+| Strip of new content with the Dock busy: covered on average | 0.76 | 0.013 |
+| Unchanging judged screen | nothing covered, nothing judged | the same |
+| Busy page clear after scrolling stops (30 s) | over 50 s | 13 to 15 s |
+| Animated region: about its own area, nothing else | up to 0.54, 0.85 outside | 1.1 times its area, nothing outside |
+| New pictures covered while session 2 settles (0.5 s) | | 150 to 440 ms |
+
+**Not met.** A strip whose content is new at every redraw costs about 35 judgements a redraw: its whole pass grown to 64 pixels (16) and the pictures it cuts, all new. At once a second that is 25% of a core, before and after. With the Dock busy as well, and an animation, the boost raises judging to about 45% of a core (25% before, when the same screens were mostly covered). Most of that is one call per window over the bounding box of everything changed or waiting in it: with Notification Center's window in front, that box spans the display, and its whole pass is new at every frame. Judging far-apart changes in separate calls would cut it. That is judging them as if they had come in separate frames, but it is a wider change (much of the pipeline keys its state by window) and is not in this change.
+
+**For the founder to rule on.** These would lift covers sooner, and each one shows something sooner than the rules allow now:
+
+1. Fewer than four clean rounds for covers never flagged.
+2. Remembering entries as clean after fewer than three clean checks, or remembering borderline ones.
+3. Dropping the whole pass from a cover's own rounds.
 
 ## What is tested, and how
 

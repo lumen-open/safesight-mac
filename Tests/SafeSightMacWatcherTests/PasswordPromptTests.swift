@@ -417,7 +417,9 @@ final class CountingJudge: Judging {
             #expect(fullyCovered(plan, promptRect) || plan.wholeDisplay != nil, "look \(k): covered")
         }
         let spent = j.areas.filter { $0.id == promptID }.reduce(0) { $0 + $1.budget }
-        #expect(Double(spent) <= Register.JUDGEMENT_BURST + 4 * Register.JUDGEMENT_BUDGET + 5 * Double(DisplayPipeline.promptFloor), "\(spent) judgements")
+        // The budget comes in `settlingBoost` times faster while covers wait to lift (since the sixth live run): the prompt
+        // still takes no more than what comes in, and the floor once a second.
+        #expect(Double(spent) <= Register.JUDGEMENT_BURST + 4 * Register.JUDGEMENT_BUDGET * DisplayPipeline.settlingBoost + 5 * Double(DisplayPipeline.promptFloor), "\(spent) judgements")
         #expect(appCalls >= 10, "the app's window is still judged (\(appCalls) calls)")
         #expect(!p.promptLookDue, "a faulting prompt asks for no extra looks")
     }

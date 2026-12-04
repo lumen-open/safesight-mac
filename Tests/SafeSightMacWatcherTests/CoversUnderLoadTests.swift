@@ -187,19 +187,31 @@ import Testing
         #expect(plan.covers(far, kind: .plain), "covered: \(plan.items.map(\.rect))")
     }
 
-    /// It waits at most `JUDGING_STALL`: a window whose re-judge keeps running out is covered from then on, as before.
-    @Test func itWaitsNoLongerThanTheStallLimit() {
-        let (p, _, img0, snap) = settled()
-        var img = img0
-        tick(&img, seed: 9)
-        var plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [clock], t: 31), snapshot: snap, now: 31)
-        var t = 31.0
-        while t < 31 + Register.JUDGING_STALL + 1 && !plan.touches(far) {
-            t += 0.25
-            plan = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
+    /// It waits as judged before for as long as nothing there changes, and a change there is covered in that same look,
+    /// reported or not. (Until the sixth live run it waited `JUDGING_STALL` at most and the whole call area was covered
+    /// after: on the virtual Mac, everything below the menu bar, while the budget stayed short. Rewritten for that change;
+    /// what changes is held to the same rule as before at every look, however long the rest has waited.)
+    @Test func itWaitsAsJudgedForAsLongAsNothingThereChanges() {
+        for reported in [true, false] {
+            let (p, _, img0, snap) = settled()
+            var img = img0
+            tick(&img, seed: 9)
+            var plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [clock], t: 31), snapshot: snap, now: 31)
+            var t = 31.0, touched = false
+            while t < 31 + 3 * Register.JUDGING_STALL {
+                t += 0.25
+                plan = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
+                touched = touched || plan.touches(far)
+            }
+            #expect(!touched, "shown as judged before, unchanged, for three times the old limit")
+            let spot = PixelRect(x: 450, y: 300, w: 20, h: 20)
+            Fixtures.paint(&img, spot, channel: nil, seed: 21)
+            for k in 1...8 {
+                t += 0.25
+                plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: k == 1 && reported ? [spot] : [], t: t), snapshot: snap, now: t)
+                #expect(plan.covers(g(spot)), "the change is covered from its first look on (reported: \(reported), look \(k))")
+            }
         }
-        #expect(plan.covers(far), "covered once it has waited past JUDGING_STALL (at \(t - 31) s)")
-        #expect(t - 31 >= Register.JUDGING_STALL - 0.26, "and not before: \(t - 31) s")
     }
 
     /// Anything held covered stays covered: an entry left unjudged over a held cover is never "shown as judged before".
