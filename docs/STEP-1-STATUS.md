@@ -156,7 +156,29 @@ The video test's bound on the largest single cover went from a quarter of the di
 The trade: less of the display is hidden while a video plays and when something small changes. In exchange, the screen settles a little later after sustained change.
 
 - **Busy page.** The extra time comes from the honest cost estimate. With it alone, the page settles at 90.5 s, and the same 3,430 judgements are spent more slowly: about 10.7 a look instead of 13.3, and the bucket still holds about 200 when the page settles instead of about 5. The cover re-checks are not the cause: sizing them by the old estimate changes nothing. Sizing the parts left for later and the background clean checks by the old estimate brings the page back to 80 s, but only without holding back. With holding back, the smaller calls leave the held-back entries over again and again (4,846 judgements instead of 3,522) and the page takes 125.6 s. So that sizing was not kept.
-- **Video stopped.** On main, the video's area is hidden under many slice covers, each needing only its own few entries for a clean round. Here it is one cover the size of the video, whose rounds need every entry under it judged clean. This is the likely cause of the slower settling, not traced further.
+- **Video stopped.** Traced below.
+
+**Where the later settling comes from (traced).** Measured in the same simulation, frame by frame after the change stops, on this branch and on main:
+
+| | main | now |
+|---|---|---|
+| Video: judgement bucket when it stops | 205 | 0 |
+| Video: last cover gone | 6.5 s (286 judgements) | 8.2 s (324 judgements) |
+| Video: settled (no more looks wanted) | 9.2 s | 15.1 s |
+| Busy page: judgement bucket when the scrolling stops | 225 | 1 |
+| Busy page: last cover gone | 80.0 s (3,450 judgements) | 86.7 s (3,506 judgements) |
+| Busy page: settled | 80.0 s | 91.8 s |
+
+- **Both are bound by the judging budget, and this branch reaches the stop with none of it left.** Main covered most of the screen during the change and so kept about 200 judgements in hand; this branch spends them keeping the screen in sight while it changes. After the stop, every look on this branch ends with the bucket nearly empty, so the covers lift at the bucket's rate (40 judgements a second): 324 judgements take 8.1 s, 3,506 take 87 s. Main spends its 200 in hand first. That reserve is about 5 s of the gap in both cases.
+- **The video's own cover needs 36 more judgements, and they are required.** Its rounds include the six 256-point slices over the video, three clean judgements each (the fourth comes from the clean cache). On main the slice covers over the video lifted on their own whole passes and never judged the video at its own size. That is the doc's earlier guess, and it accounts for about 1 s, not 6.
+- **The rest of "settled" is not covers.** After the last cover lifts nothing is drawn; the looks go on only for the background clean checks, which use only judgements beyond half the bucket (200). On this branch the bucket is empty at that moment, so they wait 5 s for it to refill and then run for about 2 s; on main they start within half a second. On the page the same wait is the 5 s between 86.7 s and 91.8 s.
+- **Nothing wasted was found that would close it.** Cover re-checks with too little budget to judge anything spend no judgements. Borderline pictures (never remembered as clean) are judged once for every round of every cover over them, and stacked covers out of step judge the same one again: about half of the page's judgements after the stop are borderline entries, on main as on this branch. Avoiding that needs the judge to be told what a cover's round already holds, a change to the judging interface. A whole pass and a slice over exactly the same rectangle are judged the same way by the detector but count as different entries; making them one helped the video (last cover gone at 7.6 s) and slowed the page (95.5 s), so it was not kept.
+
+**For the founder to rule on.** Each of these would settle sooner without showing anything unjudged, and each trades something:
+
+1. **Keep a reserve while the screen changes.** Stop spending the bucket on keeping the screen in sight below, say, 200 judgements. After a stop the covers lift about 5 s sooner; while a video plays or a page scrolls, more of the screen is covered, part of the way back to main.
+2. **Let the background clean checks start sooner once nothing is covered.** They now wait for half the bucket. Starting them earlier changes nothing on screen (nothing is drawn by then) and ends the looks about 5 s sooner, but it spends judging budget that the half-bucket rule keeps back for a new change.
+3. **Tell the judge which entries a cover's round already holds,** so stacked covers stop judging the same borderline picture again. Fewer judgements after a stop, at the cost of a wider judging interface.
 
 ## What is tested, and how
 
