@@ -153,6 +153,10 @@ public final class DisplayPipeline {
     var served: [JudgeTarget: Int] = [:]
     /// The run in which each call judging covers again for the call that made them (step 3b) was last made.
     var originServed: [CallKey: Int] = [:]
+    /// The calls step 3b made for groups of covers in the last look that had any: a group whose area shrank takes its
+    /// saving and its place in line only from one of these, never from a call the parts made (a window's whole pass
+    /// saving up would lose what it saved to the group each look, and never be judged).
+    var prevOrigins: Set<CallKey> = []
     /// A judge call, by target and area (frame pixels).
     struct CallKey: Hashable { var target: JudgeTarget; var area: PixelRect }
     /// Calls that only judge again (nothing new in them) whose next entry costs more than they could be given (a long
@@ -281,22 +285,33 @@ public final class DisplayPipeline {
     /// - Work left over (pictures not yet judged, parts judged before waiting to be judged again) counts only once the
     ///   screen has held still as long, and never what a model failed on (a faulting model would keep the faster pace for
     ///   ever). Under a strip of new content redrawn every second, the replay of the sixth live run judged at 50% of a
-    ///   core with it counted at once, and 28% this way, covering 3.7% of the display instead of the strip's 1%: saving
-    ///   energy may cover more, never show sooner.
+    ///   core with it counted at once, and about a quarter of a core this way, covering more than the strip's own 1%
+    ///   (see `LiveReplayTests`): saving energy may cover more, never show sooner.
     /// It ends once nothing has made progress for `settleWithoutProgress` (no clean count rose, no waiting part was
-    /// judged), and starts again with progress, a cover newly holding still, or the screen newly holding still.
+    /// judged), and starts again with progress. A cover or the screen newly holding still starts it too, but only once
+    /// until something makes progress (`stillArmAt`): content that changes every few seconds (a carousel) would otherwise
+    /// keep it on with no cover ever lifting.
     var settling: Bool {
-        guard !rulesBeforeRunSix && energyMode == .full else { return false }
+        guard !rulesBeforeRunSix && energyMode == .full, let since = settleCause else { return false }
+        let armed = max(lastProgressAt, stillArmAt, mayArmOnStillness ? since : -.infinity)
+        return paceNow - armed < Self.settleWithoutProgress
+    }
+    /// When what can speed the budget up now began to (covers that can lift holding still, or work left on a still
+    /// screen), or nil when there is none.
+    var settleCause: TimeInterval? {
         let still = paceNow - lastNewPixelsAt >= Self.settleStillFor
         let lifting = held.filter { h in
             !h.everFlagged && (h.fromOverload || h.fromMotion) && paceNow - (h.stillSince ?? paceNow) >= Self.settleStillFor
         }
         let work = still && (!dueAgain.isEmpty || pending.contains { r in !faultPending.contains(r) })
-        guard !lifting.isEmpty || work else { return false }
+        guard !lifting.isEmpty || work else { return nil }
         let newestStill = lifting.compactMap { $0.stillSince.map { $0 + Self.settleStillFor } }.max() ?? -.infinity
-        let armed = max(lastProgressAt, newestStill, still ? lastNewPixelsAt + Self.settleStillFor : -.infinity)
-        return paceNow - armed < Self.settleWithoutProgress
+        return max(newestStill, still ? lastNewPixelsAt + Self.settleStillFor : -.infinity)
     }
+    /// The last time something newly holding still started the faster budget (for `settling`).
+    var stillArmAt: TimeInterval = -.infinity
+    /// Stillness may start the faster budget the first time, and again only after progress since it last did.
+    var mayArmOnStillness: Bool { stillArmAt == -.infinity || lastProgressAt >= stillArmAt }
     /// How long the faster budget lasts without progress (seconds): a cover that can never finish a round (an entry
     /// dearer than any call) must not keep it for ever. A working value: a round of the virtual Mac's desktop at the
     /// faster pace took about 7 s.
@@ -315,7 +330,9 @@ public final class DisplayPipeline {
     func paceBudget(_ now: TimeInterval) {
         paceNow = now
         bucket.refill(now: now)
-        bucket.rate = settling ? budgetShare * Self.settlingBoost : budgetShare
+        let on = settling
+        if on, mayArmOnStillness, let since = settleCause, since > stillArmAt { stillArmAt = since }
+        bucket.rate = on ? budgetShare * Self.settlingBoost : budgetShare
     }
     /// Work that must not wait for the slower pace of looks: new pictures left over, parts of a full re-judge a look had
     /// no time for, and the background clean checks of pictures shown clear (a check that flags must cover as soon as on
@@ -387,7 +404,7 @@ public final class DisplayPipeline {
     /// Drops every cover and all memory of the screen (used when the owner pauses, in practice state only).
     public func reset() {
         held = []; pending = []; dueAgain = []; lastDrawn = []; dueSince = [:]; lastWindows = []; lastImage = nil; lastMap = nil; lastFullPass = nil; lastLookAt = nil
-        saving = [:]; saverReserve = 0; reserveAt = nil; originServed = [:]; lastNewPixelsAt = -.infinity; lastProgressAt = -.infinity; faultPending = []
+        saving = [:]; saverReserve = 0; reserveAt = nil; originServed = [:]; prevOrigins = []; lastNewPixelsAt = -.infinity; lastProgressAt = -.infinity; stillArmAt = -.infinity; faultPending = []
         lastBounds = [:]; overloadSince = [:]; hot = []; contentOffset = [:]; rowCache = [:]; lastFrameTime = nil
         judgedGeneration = nil; lastDirtyCheck = nil; checkBase = nil; reportedSince = []; secondChecksDue = false; secondChecksUntil = nil
         promptJudged = []; lastBase = nil; promptCoverFirst = [:]; promptPictures = [:]; promptLookDue = false
@@ -1053,8 +1070,16 @@ public final class DisplayPipeline {
                 addDue(p.changed); dueSince[p.target] = now
             } else if dueSince[p.target] != nil {
                 if budget > 0 {
-                    // Judged with budget: it waits no longer, unless this call left some of it to judge again.
-                    if judgeAgain.isEmpty { dueSince[p.target] = nil; lastProgressAt = now }
+                    // Judged with budget: it waits no longer, unless this call left some of it to judge again, or a model
+                    // failed in it (faults cover more: its wait goes on, and it is covered at the limit). A call that left
+                    // entries unjudged still ends it: those entries were covered where they are, and what is covered
+                    // stays covered until judged (`neverKept`), so nothing is in sight longer; a video's new frame, left
+                    // unjudged in every call, would otherwise cover its whole window after `KEPT_WHILE_JUDGED_AGAIN`.
+                    // Only a call that judged everything counts as progress (`settling`).
+                    if judgeAgain.isEmpty && v.modelFaults == 0 {
+                        dueSince[p.target] = nil
+                        if v.overloaded == 0 { lastProgressAt = now }
+                    }
                 } else if onlyDue(p) {
                     addDue(p.changed)
                 } else {
@@ -1189,7 +1214,9 @@ public final class DisplayPipeline {
         // the same screen must give the same covers in every run).
         let place = { (k: CallKey) in (k.area.area, k.area.y, k.area.x, k.area.w, k.area.h) }
         for key in origins.keys.sorted(by: { place($0) < place($1) }) where saving[key] == nil || originServed[key] == nil {
-            let stale = { (k: CallKey) in origins[k] == nil && k.target == key.target && k.area.intersects(key.area) }
+            let stale = { (k: CallKey) in
+                self.prevOrigins.contains(k) && origins[k] == nil && k.target == key.target && k.area.intersects(key.area)
+            }
             let nearest = { (ks: [CallKey]) in
                 ks.filter(stale).max { a, b in
                     let oa = a.area.intersection(key.area)?.area ?? 0, ob = b.area.intersection(key.area)?.area ?? 0
@@ -1242,6 +1269,7 @@ public final class DisplayPipeline {
             }
         }
         originServed = originServed.filter { origins[$0.key] != nil }
+        prevOrigins = Set(origins.keys)
 
         for turn in turns {
             // At least one takes its turn every frame, however long the rest took, so none waits for ever.

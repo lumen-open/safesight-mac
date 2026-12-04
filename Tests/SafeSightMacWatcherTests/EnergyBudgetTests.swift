@@ -206,6 +206,38 @@ import Testing
         #expect(p.bucket.rate == Register.JUDGEMENT_BUDGET)
     }
 
+    /// The same dear picture, in a carousel: its pixels change every 7 s, so its cover holds still anew each time, but no
+    /// cover's count ever rises. Holding still again does not start the faster budget again without progress in between,
+    /// so it ends as above instead of staying on as long as the carousel turns.
+    @Test func aCarouselWithNoProgressDoesNotKeepTheFasterBudget() {
+        let dear = PixelRect(x: 200, y: 150, w: 120, h: 120)
+        let judge = CostJudge(entries: StillScreenSettlesTests.grid(PixelRect(x: 0, y: 30, w: 180, h: 370)) + [.init(rect: dear, cost: Register.DETECTOR_CALL_CAP + 100)],
+                              wholeCost: { _ in 2 })
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [], callWallMs: .infinity)
+        p.clock = { [unowned judge] in judge.clockNs }
+        let snap = WindowSnapshot(windows: [desktop, menuBar], time: 0)
+        var img = Fixtures.blank(600, 400)
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        var t = 0.0, lastBoosted = -1.0, turns = 0
+        while t < 90 {
+            t += Register.TICK
+            let plan: CoverPlan
+            if t >= Double(turns + 1) * 7 {
+                turns += 1
+                Fixtures.paint(&img, dear, channel: nil, seed: UInt32(40 + turns))
+                judge.changed(dear)
+                plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [dear], t: t), snapshot: snap, now: t)
+            } else {
+                plan = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
+            }
+            #expect(plan.covers(CGRect(x: dear.x, y: dear.y, width: dear.w, height: dear.h)), "the dear picture stays covered at \(t) s")
+            if p.bucket.rate > Register.JUDGEMENT_BUDGET + 1e-9 { lastBoosted = t }
+        }
+        #expect(turns >= 12)
+        #expect(lastBoosted > 0, "faster at first")
+        #expect(lastBoosted < 60, "not for as long as the carousel turns: faster until \(lastBoosted) s")
+    }
+
     /// A new flag cover is not a cover waiting to lift: before its first re-check, as after, it does not speed the budget up.
     @Test func aNewFlagCoverDoesNotSpeedTheBudgetUp() {
         let bad = StillScreenSettlesTests.grid(PixelRect(x: 0, y: 30, w: 600, h: 370))[40].rect

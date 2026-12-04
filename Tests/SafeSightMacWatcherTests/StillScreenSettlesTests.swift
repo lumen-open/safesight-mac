@@ -602,6 +602,74 @@ final class CostJudge: Judging {
         }
     }
 
+    /// A window waiting past the keep limit without budget is covered. When budget comes back, its pictures are due to be
+    /// judged afresh, and a model fails on them in every call: a call in which a model failed does not end the window's
+    /// wait (faults cover more), and its pictures stay covered all along (what is covered stays covered until judged).
+    @Test func aCallWhereAModelFailedDoesNotEndTheWait() {
+        var windows: [WindowInfo] = [], entries: [CostJudge.Entry] = []
+        for k in 0..<4 {
+            let r = PixelRect(x: k * 150, y: 0, w: 150, h: 400)
+            windows.append(WindowInfo(number: UInt32(1 + k), ownerPID: Int32(700 + k), layer: 0, bounds: CGRect(x: r.x, y: r.y, width: r.w, height: r.h)))
+            entries += Self.grid(r, step: 40)
+        }
+        let target = JudgeTarget.window(number: 2, ownerPID: 701)
+        let sick = Set(entries.filter { $0.rect.x >= 150 && $0.rect.maxX <= 300 }.map(\.rect))
+        let judge = CostJudge(entries: entries, blindCalls: 0)
+        judge.flagged = [entries[2].rect]   // in the first window: it is rechecked, so the looks go on (as above)
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [], callWallMs: .infinity)
+        let snap = WindowSnapshot(windows: windows, time: 0)
+        let back = 81 + Int(Register.KEPT_WHILE_JUDGED_AGAIN * 4) + 8
+        var faultsBefore = 0, faultLooks = 0, wasWaiting = false
+        let plans = still(p, Fixtures.blank(600, 400), snap, seconds: Double(back) / 4 + 20) { k, _ in
+            if k == 81 { p.lastFullPass = -1000; p.bucket.spend(1000); p.setBudgetShare(0) }
+            if k == back {
+                #expect(p.dueSince[target] != nil, "waiting, past the limit")
+                p.setBudgetShare(Register.JUDGEMENT_BUDGET); p.bucket.give(400)
+                // Its pictures are due to be judged afresh (their clean verdicts have lapsed), on the same pixels.
+                for r in sick { judge.lastJudged[CostJudge.Key(pass: .region, rect: r)] = nil }
+            }
+            if k > back, judge.faults > faultsBefore, wasWaiting {
+                // The last look's call over the window, waiting, failed on its pictures: it is waiting still.
+                faultLooks += 1
+                #expect(p.dueSince[target] != nil, "still waiting after a call where a model failed (look \(k - 1))")
+            }
+            faultsBefore = judge.faults; wasWaiting = p.dueSince[target] != nil
+            if k >= back { judge.failNext = sick }
+            return nil
+        }
+        #expect(faultLooks >= 5, "the model failed in \(faultLooks) looks")
+        for r in sick {
+            let g = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
+            #expect(plans[back...].allSatisfy { $0.covers(g) }, "\(r) stays covered while the model fails on it")
+        }
+    }
+
+    /// A window's dear whole pass saving up (a call the parts make, over the whole window), and covers of the same window
+    /// that a smaller call made, judged again by that call (step 3b). The group's call takes a saving over only from a
+    /// group call of the last look whose area shrank, never from a call the parts made: otherwise the whole pass lost what
+    /// it saved to the group in every look and was never judged.
+    @Test func aGroupOfCoversNeverTakesTheSavingOfACallThePartsMake() {
+        let judge = CostJudge(entries: Self.grid(PixelRect(x: 0, y: 0, w: 600, h: 400), step: 40), blindCalls: 0)
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        let snap = Fixtures.oneWindow(d.bounds)
+        let plans = still(p, Fixtures.blank(600, 400), snap, seconds: 1)
+        #expect(Self.settledAt(plans) != nil && p.held.isEmpty, "settled first")
+        let target = JudgeTarget.window(number: 10, ownerPID: 500)
+        let whole = DisplayPipeline.CallKey(target: target, area: PixelRect(x: 0, y: 0, w: 600, h: 400))
+        let group = DisplayPipeline.CallKey(target: target, area: PixelRect(x: 0, y: 0, w: 300, h: 200))
+        p.saving[whole] = DisplayPipeline.Saving(cost: 300, turn: 0, since: 1)
+        var h = DisplayPipeline.Held(target: target, rel: CGRect(x: 40, y: 40, width: 100, height: 80), whole: false, kind: .plain, clean: 0, fromOverload: true)
+        h.call = CGRect(x: 0, y: 0, width: 300, height: 200)
+        p.held = [h]
+        judge.log = []
+        _ = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: 2), snapshot: snap, now: 2)
+        let groupCalls = judge.log.filter { $0.area == group.area }
+        #expect(!groupCalls.isEmpty, "the group's call is made")
+        #expect(groupCalls.allSatisfy { $0.budget < 300 }, "and is not given what the whole pass saved: \(groupCalls.map(\.budget))")
+        #expect(p.saving[group] == nil, "nor keeps it: \(p.saving)")
+        #expect(p.prevOrigins == [group], "the group's call is remembered for the next look")
+    }
+
     // MARK: Covers judged again by the call that made them (step 3b)
 
     /// A settled window, then covers put by hand: the calls the next look makes, by area.

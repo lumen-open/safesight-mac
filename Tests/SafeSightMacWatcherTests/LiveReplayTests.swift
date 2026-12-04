@@ -293,6 +293,37 @@ enum VMSixTrace {
                 "and mostly clear after: \(r.records.filter { $0.t >= bound + 15 }.map(\.share).max() ?? 0)")
     }
 
+    /// The replay charges each look the pipeline's own time (`lookMs`, `newPixelsMs`, measured live with the sixth run's
+    /// code) against its time limit. The pipeline's own time measured here must be no more: a replay charging less than the
+    /// code takes would be optimistic. The median, so a look slowed by the machine's other work (the suite runs in
+    /// parallel) does not decide it. Only in an optimised build, as the app is built: an unoptimised build compares pixels
+    /// ten times slower or more, which says nothing about the app.
+    @Test(.enabled(if: !LiveReplayTests.unoptimised, "the app is built optimised; run with -c release"))
+    func thePipelinesOwnTimeIsNoMoreThanTheReplayCharges() {
+        // Session 2 as logged (mostly looks at unchanged frames), and a page scrolled at 10 frames a second (new pixels).
+        let r = LiveReplay(windows: VMSixScreen.sessionTwoWindows, pictures: VMSixScreen.pictures(safari: true, borderlineEvery: 10, textRows: 8))
+        r.start()
+        r.run(until: 90, changes: VMSixTrace.changes(VMSixTrace.sessionTwo))
+        let (b, s) = Self.settledDesktop()
+        let page = PixelRect(x: 104, y: 260, w: 1840, h: 794)
+        let t0: Double = s + 5
+        let scroll: [ReplayChange] = (0..<100).map { (k: Int) -> ReplayChange in ReplayChange(t: t0 + Double(k) / 10, rects: [page]) }
+        b.run(until: t0 + 15, changes: scroll)
+        let completes: [Double] = r.ownMsComplete + b.ownMsComplete
+        let idles: [Double] = r.ownMsIdle + b.ownMsIdle
+        let complete = Self.median(completes), idle = Self.median(idles)
+        #expect(completes.count >= 50, "\(completes.count) looks at new pixels measured")
+        #expect(idles.count >= 50, "\(idles.count) looks at unchanged frames measured")
+        #expect(complete <= r.newPixelsMs, "a look at new pixels took \(complete) ms, charged \(r.newPixelsMs)")
+        #expect(idle <= r.lookMs, "a look at an unchanged frame took \(idle) ms, charged \(r.lookMs)")
+    }
+    static func median(_ xs: [Double]) -> Double { xs.isEmpty ? .infinity : xs.sorted()[xs.count / 2] }
+    #if DEBUG
+    static let unoptimised = true
+    #else
+    static let unoptimised = false
+    #endif
+
     /// The 14-block change with the Dock busy: no more than a few percent covered, even blurred at once (measured 0.012;
     /// before: 0.90), and the block in the Finder window clears within 5 s (the Dock's block lies under the Dock's own
     /// redraws, which keep their own covers).
@@ -324,18 +355,20 @@ enum VMSixTrace {
     }
 
     /// A strip whose content is new at every redraw costs what judging it takes: about 35 judgements a redraw (its grown
-    /// whole pass, 16, and the pictures it cuts), 25 to 28% of a core, as before the fixes. It covers up to 3.7% of the
-    /// display, more than its own 1% (the work it leaves waits at the register's pace while the screen changes: saving
-    /// energy covers more, never shows sooner). With the Dock busy as well, at most 4% of the display is covered on
-    /// average (before: 0.55).
-    @Test func aStripOfNewContentCoversLittleMoreThanItself() {
+    /// whole pass, 16, and the pictures it cuts), about 24% of a core, as before the fixes. For its first minute it covers
+    /// its own 1% of the display; from about 70 s, what waits in its window past `KEPT_WHILE_JUDGED_AGAIN` to be judged
+    /// again is covered as well: 8% of the display (before the fixes: 14%). Saving energy covers more, never shows sooner.
+    /// With the Dock busy as well, at most 4% of the display is covered on average (before: 0.55).
+    @Test func aStripOfNewContentCoversItselfThenWhatWaitsPastTheLimit() {
         let (r, s) = Self.settledDesktop()
         let t0 = s + 5
-        r.run(until: t0 + 40, changes: Self.stripFrames(from: t0, states: nil))
+        r.run(until: t0 + 140, changes: Self.stripFrames(from: t0, states: nil))
         let own = Double(Self.strip.w * Self.strip.h) / Double(VMSixScreen.width * VMSixScreen.height)
-        let most = r.records.filter { $0.t >= t0 }.map(\.earlyShare).max() ?? 1
-        let cpu = r.judgingCPU(t0 + 5, t0 + 40)
-        #expect(most <= 4 * own, "covered at most \(most) against its own \(own)")
+        let most = r.records.filter { $0.t >= t0 && $0.t < t0 + 60 }.map(\.earlyShare).max() ?? 1
+        let later = r.records.filter { $0.t >= t0 }.map(\.earlyShare).max() ?? 1
+        let cpu = r.judgingCPU(t0 + 5, t0 + 140)
+        #expect(most <= 1.5 * own, "covered at most \(most) in the first minute against its own \(own)")
+        #expect(later <= 0.09, "and at most \(later) later")
         #expect(cpu <= 0.3, "judging: \(cpu) of a core (the detector's own cost for a new strip a second)")
 
         let (b, s2) = Self.settledDesktop()
@@ -355,7 +388,7 @@ enum VMSixTrace {
     }
 
     /// The Finder window's content scrolled for 10 s (new content at 10 frames a second): clear within 30 s of the
-    /// scrolling stopping (measured 17.5 s at 30 frames a second; before: not clear within 60 s).
+    /// scrolling stopping (measured 14.6 s at 30 frames a second; before: not clear within 60 s).
     @Test func aBusyPageClearsWithinHalfAMinuteOfScrollingStopping() {
         let (r, s) = Self.settledDesktop()
         let area = PixelRect(x: 104, y: 260, w: 1840, h: 794)
@@ -388,7 +421,7 @@ enum VMSixTrace {
     }
 
     /// New flagged pictures appearing while session 2 settles, on a budget spent in full: each is covered within
-    /// `TIME_TO_COVER` of its frame (measured 86 to 428 ms: a frame that comes while a long look runs waits for it; in the
+    /// `TIME_TO_COVER` of its frame (measured 152 to 387 ms: a frame that comes while a long look runs waits for it; in the
     /// app the frame queue covers a frame left waiting that long, `WAITING_FRAME_COVER`, which the replay does not model).
     @Test func newPicturesAreCoveredInTimeWhileTheScreenSettles() {
         let r = LiveReplay(windows: VMSixScreen.sessionTwoWindows, pictures: VMSixScreen.pictures(safari: true, borderlineEvery: 0))
