@@ -30,6 +30,12 @@ public enum Register {
     /// How long judging may stall on one frame before the display is covered whole (step 3 of
     /// "slowness covers more"). Not in the register; a working value for step 1, tied to ST-038.
     public static let JUDGING_STALL: TimeInterval = 5
+    /// How long content judged and shown before may stay in sight, unchanged, while it waits to be judged again for want
+    /// of budget or time (`dueAgain`); after that it is covered until judged, as before. One full re-judge cycle
+    /// (`FULL_REJUDGE_SHOW_FIRST`). The founder ruled 5 s (`JUDGING_STALL`) on 4 December 2026; 30 s was decided by
+    /// Claude under the latitude the founder gave that day, after the replay of the sixth live run, and is reversible here.
+    /// Anything that changes is covered as before, whatever this is. Not in the register; a working value.
+    public static let KEPT_WHILE_JUDGED_AGAIN: TimeInterval = 30
     /// A cover whose window has gone from the window list stays where it last stood until that place is judged clean
     /// `VIDEO_VOTE` times, or until the window has been gone this long and the place has been judged clean
     /// `WINDOW_GONE_VOTE` times since it went (judgements from before it went never count). Not in the register;

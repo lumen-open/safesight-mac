@@ -85,6 +85,9 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     /// the pace `LookPace` asks for, however often the capture sends "nothing changed" frames
     /// (`DisplayPipeline.stillLookPace`).
     private var lookEvery = EnergyMode.full.lookEvery
+    /// The same mode, for the judging queue (under `seenLock`): the faster budget while covers lift is for full power only
+    /// (`DisplayPipeline.energyMode`).
+    private var judgingMode = EnergyMode.full
     /// Displays with new pictures left over to judge: looked at every tick, whatever the mode (main thread only).
     private var leftOver: Set<UInt32> = []
     /// What every display shows now: one plan per display the OS lists.
@@ -235,7 +238,7 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
 
     @MainActor func setEnergy(_ mode: EnergyMode) {
         energy = mode
-        seenLock.withLock { lookEvery = mode.lookEvery }
+        seenLock.withLock { lookEvery = mode.lookEvery; judgingMode = mode }
     }
 
     func setRule(_ rule: DetectorRule) { judgeQueue.async { [weak self] in self?.detector?.setRule(rule) } }
@@ -369,6 +372,7 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
             pipelines[id] = p
         }
         p.stillLookPace = (Register.TICK, seenLock.withLock { lookEvery })
+        p.energyMode = seenLock.withLock { judgingMode }
         let start = ProcessInfo.processInfo.systemUptime
         let unjudged = FrameQueue.unjudgedAreas(f)
         DispatchQueue.main.async { self.busySince[id] = start; self.busyAreas[id] = unjudged }
@@ -390,7 +394,7 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
             plan = fresh.readable ? p.refreshHoles(fresh) : p.cover(because: .windowListUnreadable)
         }
         let ended = ProcessInfo.processInfo.systemUptime
-        let wants = p.needsAnotherLook, leftOver = p.hasLeftOverWork, timings = p.lastTimings, idle = f.status == .idle
+        let wants = p.needsAnotherLook, leftOver = p.looksEveryTick, timings = p.lastTimings, idle = f.status == .idle
         #if SAFESIGHTMAC_LAB
         do {
             let t = p.lastTimings, g = p.diagnostics

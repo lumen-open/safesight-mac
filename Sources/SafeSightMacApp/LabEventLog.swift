@@ -28,6 +28,13 @@ final class LabEventLog: @unchecked Sendable {
             ?? URL(fileURLWithPath: NSTemporaryDirectory())).appendingPathComponent(AppText.productName, isDirectory: true)
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(Identifiers.File.labEventLog)
+        // The previous launch's log is kept as lab-events.prev.log (one launch back), so a relaunch never loses the run
+        // before it.
+        let previous = folder.appendingPathComponent(Identifiers.File.labEventLogPrevious)
+        if fm.fileExists(atPath: url.path) {
+            try? fm.removeItem(at: previous)
+            try? fm.moveItem(at: url, to: previous)
+        }
         fm.createFile(atPath: url.path, contents: nil)
         handle = try? FileHandle(forWritingTo: url)
         // A strict timer, so macOS does not put it off to save energy (App Nap can hold ordinary timers back by many

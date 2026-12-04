@@ -566,6 +566,36 @@ final class VerdictScript: Judging {
         #expect(early.last?.items.contains { $0.rect.intersects(CGRect(x: 300, y: 250, width: 100, height: 50)) } == false, "text sharp again")
     }
 
+    /// Two small changes far apart whose bounding box is large (a window's title and its Dock icon) are both blurred at
+    /// once, each at its own size: the rest of the box, judged and shown before, stays as it was. (Until the sixth live
+    /// run the whole box was blurred: 72% of the virtual Mac's display for 14 changed blocks.)
+    @Test func twoChangesFarApartAreBothBlurredAtOnceAndNothingBetween() {
+        final class Slow: Judging {
+            var early: [CoverPlan] = [], seen: [CoverPlan]?
+            func judgeArea(_ frame: RGBAImage, context: JudgeContext, within area: PixelRect, budget: Int,
+                           progress: ((JudgeProgress) -> Void)?) -> FrameVerdict {
+                if seen == nil { seen = early }
+                usleep(150_000)
+                return VerdictScript.clean(area)
+            }
+            func setRule(_ rule: DetectorRule) {}
+            func pictureRegions(_ frame: RGBAImage, within area: PixelRect) -> [PixelRect]? { [] }
+        }
+        let j = Slow()
+        let p = DisplayPipeline(display: d, judger: j, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        var img = Fixtures.blank(600, 400)
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, t: 0), snapshot: snap, now: 0)   // slow: over the goal
+        let a = PixelRect(x: 10, y: 10, w: 60, h: 40), b = PixelRect(x: 520, y: 340, w: 60, h: 40)
+        Fixtures.paint(&img, a, channel: nil, seed: 5)
+        Fixtures.paint(&img, b, channel: nil, seed: 6)
+        j.seen = nil; j.early = []
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [a, b], t: 0.2), snapshot: snap, now: 0.2) { j.early.append($0) }
+        let first = (j.seen ?? []).first
+        #expect(first?.covers(CGRect(x: 10, y: 10, width: 60, height: 40)) == true, "the first change, at once")
+        #expect(first?.covers(CGRect(x: 520, y: 340, width: 60, height: 40)) == true, "the second change, at once")
+        #expect(first?.items.contains { $0.rect.intersects(CGRect(x: 200, y: 120, width: 200, height: 160)) } == false, "nothing between them")
+    }
+
     @Test func aFrameLeftWaitingHasItsChangesCovered() {
         let q = FrameQueue()
         q.open()

@@ -187,19 +187,70 @@ import Testing
         #expect(plan.covers(far, kind: .plain), "covered: \(plan.items.map(\.rect))")
     }
 
-    /// It waits at most `JUDGING_STALL`: a window whose re-judge keeps running out is covered from then on, as before.
-    @Test func itWaitsNoLongerThanTheStallLimit() {
+    /// It waits as judged before while nothing there changes (up to `KEPT_WHILE_JUDGED_AGAIN`, below), and a change there
+    /// is covered in that same look, reported or not. (Until the sixth live run it waited `JUDGING_STALL` at most and the whole call area was covered
+    /// after: on the virtual Mac, everything below the menu bar, while the budget stayed short. Rewritten for that change;
+    /// what changes is held to the same rule as before at every look, however long the rest has waited.)
+    @Test func itWaitsAsJudgedForAsLongAsNothingThereChanges() {
+        for reported in [true, false] {
+            let (p, _, img0, snap) = settled()
+            var img = img0
+            tick(&img, seed: 9)
+            var plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [clock], t: 31), snapshot: snap, now: 31)
+            var t = 31.0, touched = false
+            while t < 31 + 3 * Register.JUDGING_STALL {
+                t += 0.25
+                plan = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
+                touched = touched || plan.touches(far)
+            }
+            #expect(!touched, "shown as judged before, unchanged, for three times the old limit")
+            let spot = PixelRect(x: 450, y: 300, w: 20, h: 20)
+            Fixtures.paint(&img, spot, channel: nil, seed: 21)
+            for k in 1...8 {
+                t += 0.25
+                plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: k == 1 && reported ? [spot] : [], t: t), snapshot: snap, now: t)
+                #expect(plan.covers(g(spot)), "the change is covered from its first look on (reported: \(reported), look \(k))")
+            }
+        }
+    }
+
+    /// It waits at most `KEPT_WHILE_JUDGED_AGAIN`: a window whose re-judge keeps running out is covered from then on, as
+    /// before. (`JUDGING_STALL`, 5 s, until the sixth live run; the bound itself is as strict as it was.)
+    @Test func itWaitsNoLongerThanTheKeepLimit() {
         let (p, _, img0, snap) = settled()
         var img = img0
         tick(&img, seed: 9)
         var plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [clock], t: 31), snapshot: snap, now: 31)
         var t = 31.0
-        while t < 31 + Register.JUDGING_STALL + 1 && !plan.touches(far) {
+        while t < 31 + Register.KEPT_WHILE_JUDGED_AGAIN + 1 && !plan.touches(far) {
             t += 0.25
             plan = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
         }
-        #expect(plan.covers(far), "covered once it has waited past JUDGING_STALL (at \(t - 31) s)")
-        #expect(t - 31 >= Register.JUDGING_STALL - 0.26, "and not before: \(t - 31) s")
+        #expect(plan.covers(far), "covered once it has waited past KEPT_WHILE_JUDGED_AGAIN (at \(t - 31) s)")
+        #expect(t - 31 >= Register.KEPT_WHILE_JUDGED_AGAIN - 0.26, "and not before: \(t - 31) s")
+    }
+
+    /// With no budget at all and the clock ticking each second, what waits to be judged again stays the same few parts:
+    /// no part held in another, and no more of them as the looks go on. (They came back at every look: 64 rectangles became
+    /// 364 in 30 s, and each was split by window and compared pixel by pixel at every look.)
+    @Test func partsWaitingToBeJudgedAgainDoNotPileUp() {
+        let (p, _, img0, snap) = settled()
+        var img = img0
+        p.bucket.spend(1_000_000); p.setBudgetShare(0)
+        p.lastFullPass = -1000
+        var t = 31.0, counts: [Int] = []
+        while t < 31 + Register.KEPT_WHILE_JUDGED_AGAIN - 2 {
+            let second = t.truncatingRemainder(dividingBy: 1) == 0
+            if second { tick(&img, seed: UInt32(t)) }
+            _ = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: second ? [clock] : [], t: t), snapshot: snap, now: t)
+            counts.append(p.dueAgain.count)
+            let due = p.dueAgain
+            #expect(!due.indices.contains { i in due.indices.contains { j in i != j && due[j].insetBy(dx: -0.01, dy: -0.01).contains(due[i]) } },
+                    "no part waits inside another: \(due)")
+            t += 0.25
+        }
+        let early = counts.prefix(8).max() ?? 0
+        #expect((counts.max() ?? 0) <= max(early, 1) + 2, "parts waiting: \(early) in the first 2 s, \(counts.max() ?? 0) at most")
     }
 
     /// Anything held covered stays covered: an entry left unjudged over a held cover is never "shown as judged before".

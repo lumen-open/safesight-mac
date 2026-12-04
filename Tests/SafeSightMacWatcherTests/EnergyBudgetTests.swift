@@ -25,6 +25,8 @@ import Testing
     func still(_ p: DisplayPipeline, _ judge: CostJudge, _ snap: WindowSnapshot, mode: EnergyMode, seconds: Double) -> Run {
         // The fake judge's clock times the looks, as in StillScreenSettlesTests: the same on any machine.
         p.clock = { [unowned judge] in judge.clockNs }
+        // The app tells each pipeline its energy mode (`WatcherController.setEnergy`).
+        p.energyMode = mode
         var plans = [p.process(Fixtures.frame(Fixtures.blank(600, 400), display: d, scale: 1, t: 0), snapshot: snap, now: 0)]
         var t = 0.0, lastLook = 0.0, looks = 0, settledAt: Double?, judgedThen = 0
         let counted = { judge.judgedCount.values.reduce(0, +) }
@@ -36,8 +38,8 @@ import Testing
                 plans.append(p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t))
                 continue
             }
-            // The app's own pace (`LookPace`, what `WatcherController.askForLooks` runs).
-            let due = LookPace.due(now: t, mode: mode, wants: p.needsAnotherLook ? [d.id] : [], leftOver: p.hasLeftOverWork ? [d.id] : [],
+            // The app's own pace (`LookPace`, what `WatcherController.askForLooks` runs: every tick while `looksEveryTick`).
+            let due = LookPace.due(now: t, mode: mode, wants: p.needsAnotherLook ? [d.id] : [], leftOver: p.looksEveryTick ? [d.id] : [],
                                    lastAt: [d.id: lastLook], busy: [], waiting: [], holding: false)
             guard !due.offered.isEmpty else { continue }
             lastLook = t; looks += 1
@@ -81,7 +83,7 @@ import Testing
         let (run, _, _) = desktopRun(mode, seconds: 900)
         let at = try! #require(run.settledAt)
         // Judgements over the whole settling, against the mode's rate for that long, plus the bucket's first burst.
-        let allowed = EnergyBudget.settlingJudgements(seconds: at)
+        let allowed = EnergyBudget.settlingJudgements(seconds: at, mode: mode)
         #expect(Double(run.judgements) <= allowed, "\(run.judgements) judgements in \(at) s, budget \(allowed)")
         // Looks: at most one a tick, and far fewer than that once only covers wait to lift.
         #expect(Double(run.looks) <= at / Register.TICK + 1)
@@ -130,13 +132,129 @@ import Testing
         #expect(p.needsAnotherLook, "covers still wait to lift: looked at every `lookEvery`")
     }
 
-    /// Fewer, larger looks while only covers wait to lift: each look's fixed cost (the window split, finding pictures,
-    /// hashing) is paid less often for the same judgements, and never less often than a second at full power.
-    @Test func lookingLessOftenWhileOnlyCoversWait() {
+    /// Fewer, larger looks while only covers wait to lift, when saving energy: each look's fixed cost (the window split,
+    /// finding pictures, hashing) is paid less often for the same judgements. At full power the looks come every tick while
+    /// covers that can lift wait (`looksEveryTick`, since the sixth live run: a look a second judged only what one look's
+    /// time allows, and the virtual Mac's covers took minutes longer to lift), never more than one a tick. (Rewritten from
+    /// the full-power case for that change; the saving modes are held to the old bound.)
+    @Test(arguments: [EnergyMode.battery, .low]) func lookingLessOftenWhileOnlyCoversWait(_ mode: EnergyMode) {
         #expect(EnergyMode.full.lookEvery == 1)
+        let (run, _, _) = desktopRun(mode, seconds: 900)
+        let at = try! #require(run.settledAt)
+        #expect(Double(run.looks) <= at / Register.TICK / 2 + 1, "\(run.looks) looks in \(at) s")
+    }
+
+    @Test func atFullPowerTheLooksComeEveryTickWhileCoversCanLiftAndNoFaster() {
         let (run, _, _) = desktopRun(.full, seconds: 900)
         let at = try! #require(run.settledAt)
-        #expect(Double(run.looks) < at / Register.TICK / 2, "\(run.looks) looks in \(at) s")
+        #expect(Double(run.looks) <= at / Register.TICK + 1, "\(run.looks) looks in \(at) s")
+        #expect(Double(run.looks) >= at / Register.TICK / 2, "every tick while covers lift: \(run.looks) looks in \(at) s")
+    }
+
+    /// The faster budget (`settlingBoost`) at full power only, never faster than that, and the looks every tick with it.
+    @Test(arguments: EnergyMode.allCases) func theBudgetComesInNoFasterThanTheBoost(_ mode: EnergyMode) {
+        let judge = CostJudge(entries: StillScreenSettlesTests.grid(PixelRect(x: 0, y: 30, w: 600, h: 370)), wholeCost: StillScreenSettlesTests.wholeCost)
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [], callWallMs: .infinity)
+        p.clock = { [unowned judge] in judge.clockNs }
+        p.energyMode = mode
+        let snap = WindowSnapshot(windows: [desktop, menuBar], time: 0)
+        _ = p.process(Fixtures.frame(Fixtures.blank(600, 400), display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        var boosted = 0, t = 0.0
+        let counted = { judge.judgedCount.values.reduce(0, +) }
+        var perSecond: [Int] = [], lastCount = counted()
+        while t < 60 {
+            t += Register.TICK
+            _ = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
+            #expect(p.bucket.rate <= Register.JUDGEMENT_BUDGET * DisplayPipeline.settlingBoost + 1e-9)
+            if p.bucket.rate > Register.JUDGEMENT_BUDGET + 1e-9 {
+                boosted += 1
+                #expect(mode == .full, "faster only at full power")
+                #expect(p.looksEveryTick, "and looked at every tick meanwhile")
+            }
+            if mode != .full { #expect(p.looksEveryTick == p.hasLeftOverWork, "saving energy: every tick only for work left over") }
+            if t.truncatingRemainder(dividingBy: 1) == 0 { perSecond.append(counted() - lastCount); lastCount = counted() }
+        }
+        if mode == .full { #expect(boosted > 0, "faster while the desktop's covers lift") }
+        // After the bucket's first burst, no ten seconds judge more than the faster rate brings in.
+        let rate = Register.JUDGEMENT_BUDGET * (mode == .full ? DisplayPipeline.settlingBoost : 1)
+        for k in stride(from: 10, to: max(10, perSecond.count - 10), by: 1) {
+            let ten = perSecond[k..<(k + 10)].reduce(0, +)
+            #expect(Double(ten) <= rate * 10 + 2 * Double(Register.DETECTOR_CALL_CAP) / 10, "\(ten) judgements in ten seconds from \(k) s")
+        }
+    }
+
+    /// A cover that can never finish a round (an entry dearer than any call may be given) does not keep the faster budget
+    /// for ever: with no clean count rising for `settleWithoutProgress`, the budget comes in at its own pace again.
+    @Test func theFasterBudgetEndsWithoutProgress() {
+        let dear = PixelRect(x: 200, y: 150, w: 120, h: 120)
+        let judge = CostJudge(entries: StillScreenSettlesTests.grid(PixelRect(x: 0, y: 30, w: 180, h: 370)) + [.init(rect: dear, cost: Register.DETECTOR_CALL_CAP + 100)],
+                              wholeCost: { _ in 2 })
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [], callWallMs: .infinity)
+        p.clock = { [unowned judge] in judge.clockNs }
+        let snap = WindowSnapshot(windows: [desktop, menuBar], time: 0)
+        _ = p.process(Fixtures.frame(Fixtures.blank(600, 400), display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        var t = 0.0, lastBoosted = -1.0
+        while t < 90 {
+            t += Register.TICK
+            _ = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
+            if p.bucket.rate > Register.JUDGEMENT_BUDGET + 1e-9 { lastBoosted = t }
+        }
+        let g = CGRect(x: dear.x, y: dear.y, width: dear.w, height: dear.h)
+        #expect(p.lastPlan.covers(g), "the dear picture stays covered, never judged")
+        #expect(lastBoosted > 0, "faster at first")
+        #expect(lastBoosted < 60, "not after a long stretch without progress: faster until \(lastBoosted) s")
+        #expect(p.bucket.rate == Register.JUDGEMENT_BUDGET)
+    }
+
+    /// The same dear picture, in a carousel: its pixels change every 7 s, so its cover holds still anew each time, but no
+    /// cover's count ever rises. Holding still again does not start the faster budget again without progress in between,
+    /// so it ends as above instead of staying on as long as the carousel turns.
+    @Test func aCarouselWithNoProgressDoesNotKeepTheFasterBudget() {
+        let dear = PixelRect(x: 200, y: 150, w: 120, h: 120)
+        let judge = CostJudge(entries: StillScreenSettlesTests.grid(PixelRect(x: 0, y: 30, w: 180, h: 370)) + [.init(rect: dear, cost: Register.DETECTOR_CALL_CAP + 100)],
+                              wholeCost: { _ in 2 })
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [], callWallMs: .infinity)
+        p.clock = { [unowned judge] in judge.clockNs }
+        let snap = WindowSnapshot(windows: [desktop, menuBar], time: 0)
+        var img = Fixtures.blank(600, 400)
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        var t = 0.0, lastBoosted = -1.0, turns = 0
+        while t < 90 {
+            t += Register.TICK
+            let plan: CoverPlan
+            if t >= Double(turns + 1) * 7 {
+                turns += 1
+                Fixtures.paint(&img, dear, channel: nil, seed: UInt32(40 + turns))
+                judge.changed(dear)
+                plan = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [dear], t: t), snapshot: snap, now: t)
+            } else {
+                plan = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
+            }
+            #expect(plan.covers(CGRect(x: dear.x, y: dear.y, width: dear.w, height: dear.h)), "the dear picture stays covered at \(t) s")
+            if p.bucket.rate > Register.JUDGEMENT_BUDGET + 1e-9 { lastBoosted = t }
+        }
+        #expect(turns >= 12)
+        #expect(lastBoosted > 0, "faster at first")
+        #expect(lastBoosted < 60, "not for as long as the carousel turns: faster until \(lastBoosted) s")
+    }
+
+    /// A new flag cover is not a cover waiting to lift: before its first re-check, as after, it does not speed the budget up.
+    @Test func aNewFlagCoverDoesNotSpeedTheBudgetUp() {
+        let bad = StillScreenSettlesTests.grid(PixelRect(x: 0, y: 30, w: 600, h: 370))[40].rect
+        let judge = CostJudge(entries: [.init(rect: bad, cost: 2)], blindCalls: 0)
+        judge.flagged = [bad]
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: Register.JUDGEMENT_BUDGET, ignoredPIDs: [], callWallMs: .infinity)
+        p.clock = { [unowned judge] in judge.clockNs }
+        let snap = WindowSnapshot(windows: [desktop, menuBar], time: 0)
+        _ = p.process(Fixtures.frame(Fixtures.blank(600, 400), display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        let g = CGRect(x: bad.x, y: bad.y, width: bad.w, height: bad.h)
+        var t = 0.0
+        while t < 4 {
+            t += Register.TICK
+            let plan = p.process(CapturedFrame(display: d, status: .idle, image: nil, map: nil, dirty: [], time: t), snapshot: snap, now: t)
+            #expect(plan.covers(g, kind: .plain), "covered")
+            #expect(p.bucket.rate == Register.JUDGEMENT_BUDGET, "not faster at \(t) s: held \(p.heldLines)")
+        }
     }
 
     /// At a settled screen, frames whose every pixel is the last judged frame's judge nothing, however long it lasts; a frame

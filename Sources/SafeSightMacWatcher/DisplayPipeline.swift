@@ -40,6 +40,13 @@ public final class DisplayPipeline {
         /// Made for entries left unjudged (`overload`, or the whole window after `TIME_TO_COVER`), not for a flag. Such a
         /// cover merged into one that already holds all of it changes nothing that was judged, so its clean count stands.
         var fromOverload = false
+        /// For a cover made for entries left unjudged: the area of the call that left them (relative to the target's origin,
+        /// as `rel`). Judged again by that same call (step 3b), the cover gets the entries that made it, the window's slices
+        /// included, so its clean rounds come from the judgements the window's own calls make too. (Calls whose areas
+        /// overlap are made as one over their bounding box: every pixel of each cover is still judged by it, with that box's
+        /// entries.) Nil once it was merged with another cover, moved with content, its window changed size, or for any
+        /// other cover: those are judged at their own size.
+        var call: CGRect? = nil
         /// Made where a cover's content went when it did not simply move with it (`followMotion`): like a cover for entries
         /// left unjudged, it goes into a cover that already holds all of it, or stands on its own, never into the union of
         /// the two (which grew, frame by frame of scrolling, into a cover of the whole window).
@@ -55,6 +62,9 @@ public final class DisplayPipeline {
         /// every entry over it is in here, that is one more clean judgement of every pixel it hides, even if the budget
         /// spread the judging over several calls. Emptied by a flag, a change in its area, a move and each vote.
         var round: Set<EntryKey> = []
+        /// Since when what it hides has not changed (set at the first look after it was made, and at every change under it):
+        /// only a cover that holds still can lift, so only such a cover speeds the budget up (`settling`).
+        var stillSince: TimeInterval? = nil
     }
     /// One entry of a judge call, by pass and rectangle (frame pixels).
     struct EntryKey: Hashable { var pass: JudgePass; var rect: PixelRect }
@@ -65,12 +75,22 @@ public final class DisplayPipeline {
     /// at the next looks, and shown as judged before, unchanged, meanwhile (never blurred for want of time, so a still
     /// screen does not flicker at every full pass, and a page scrolling or a video playing does not hold up the rest).
     var dueAgain: [CGRect] = []
+    /// Adds parts to judge again (`dueAgain`), leaving out any that one already there holds, and dropping any that a new
+    /// one holds: the same parts came back at every look a window had no budget (with the clock ticking, 64 rectangles
+    /// became 364 in 30 s, and each was split by window and compared pixel by pixel at every look).
+    func addDue(_ rs: [CGRect]) {
+        for r in rs where r.hasArea {
+            if dueAgain.contains(where: { $0.insetBy(dx: -0.01, dy: -0.01).contains(r) }) { continue }
+            dueAgain.removeAll { r.insetBy(dx: -0.01, dy: -0.01).contains($0) }
+            dueAgain.append(r)
+        }
+    }
     /// Everything the last final plan drew: kept in every early plan of the next look, so an early plan only ever adds to
     /// what is on screen (the blurs over parts left for later, `pending`, and the reach ahead of covers moving with
     /// scrolled content included); only the final plan lifts anything.
     var lastDrawn: [CoverItem] = []
     /// Since when each window has had a part waiting on `dueAgain` (cleared once a call with budget judges it). Past
-    /// `JUDGING_STALL` it is blurred until judged.
+    /// `KEPT_WHILE_JUDGED_AGAIN`, what waits is covered until judged (`mayKeep`).
     var dueSince: [JudgeTarget: TimeInterval] = [:]
     /// The window list (on this display, front to back) at the last look: a look whose list differs (a window moved,
     /// opened, closed or came forward) may show what the last frame does not, so nothing in it waits as `dueAgain`.
@@ -131,6 +151,12 @@ public final class DisplayPipeline {
     /// waiting to lift, work left over) take turns by it, so none waits for ever behind another.
     var runSerial = 0
     var served: [JudgeTarget: Int] = [:]
+    /// The run in which each call judging covers again for the call that made them (step 3b) was last made.
+    var originServed: [CallKey: Int] = [:]
+    /// The calls step 3b made for groups of covers in the last look that had any: a group whose area shrank takes its
+    /// saving and its place in line only from one of these, never from a call the parts made (a window's whole pass
+    /// saving up would lose what it saved to the group each look, and never be judged).
+    var prevOrigins: Set<CallKey> = []
     /// A judge call, by target and area (frame pixels).
     struct CallKey: Hashable { var target: JudgeTarget; var area: PixelRect }
     /// Calls that only judge again (nothing new in them) whose next entry costs more than they could be given (a long
@@ -181,7 +207,7 @@ public final class DisplayPipeline {
     var lastLookAt: TimeInterval?
     func stillLookDue(_ now: TimeInterval) -> Bool {
         guard let pace = stillLookPace, let last = lastLookAt else { return true }
-        let every = hasLeftOverWork || promptLookDue ? pace.tick : pace.every
+        let every = looksEveryTick || promptLookDue ? pace.tick : pace.every
         // Half a tick early is still due: the app's own offers come on its tick, and the look starts a little after.
         return now - last >= every - pace.tick / 2
     }
@@ -233,15 +259,92 @@ public final class DisplayPipeline {
                 callWallMs: Double = Register.JUDGE_CALL_WALL * 1000) {
         self.display = display; self.judger = judger; self.ignoredPIDs = ignoredPIDs; self.callWallMs = callWallMs
         self.bucket = TokenBucket(rate: budgetShare)
+        self.budgetShare = budgetShare
         // A display starts covered whole until its first judged frame.
         self.lastPlan = .covered(display, because: .notYetJudged)
     }
 
-    public func setBudgetShare(_ rate: Double) { bucket.rate = rate }
+    public func setBudgetShare(_ rate: Double) { budgetShare = rate; bucket.rate = settling ? rate * Self.settlingBoost : rate }
+    /// This display's share of the judging budget (`Register.JUDGEMENT_BUDGET`, shared between the judged displays).
+    public private(set) var budgetShare: Double
+    /// While covers are up or work is left over, the budget comes in this many times faster, so covers lift and work left
+    /// over is judged sooner; a screen with nothing covered and nothing waiting costs exactly what it did. Lifting a cover
+    /// takes four clean rounds, and an entry is remembered as clean only after three clean judgements: at launch the
+    /// virtual Mac's desktop needed about three judgements of every one of its pictures, which the budget alone took
+    /// minutes to pay for. A working value.
+    public static let settlingBoost = 2.5
+    /// The energy mode (the app sets it). Saving energy only ever covers longer: the faster budget while settling
+    /// (`settlingBoost`) and the looks every tick while covers wait (`looksEveryTick`) are for `full` only.
+    public var energyMode: EnergyMode = .full
+    /// Covers that can lift waiting, or work left over: the budget comes in faster (`settlingBoost`), at full power only.
+    /// - Covers count only if made for entries left unjudged or where moved content went, never found flagged (a cover
+    ///   over a flagged picture, rechecked every `RECHECK_FLAGGED_EVERY`, is not settling; nor is a new flag cover before
+    ///   its first re-check), and only once their content has held still for `settleStillFor`: content that keeps
+    ///   changing (a video, an animation, a strip redrawn every second) cannot lift, and judging it faster would only
+    ///   cost more for nothing.
+    /// - Work left over (pictures not yet judged, parts judged before waiting to be judged again) counts only once the
+    ///   screen has held still as long, and never what a model failed on (a faulting model would keep the faster pace for
+    ///   ever). Under a strip of new content redrawn every second, the replay of the sixth live run judged at 50% of a
+    ///   core with it counted at once, and about a quarter of a core this way, covering more than the strip's own 1%
+    ///   (see `LiveReplayTests`): saving energy may cover more, never show sooner.
+    /// It ends once nothing has made progress for `settleWithoutProgress` (no clean count rose, no waiting part was
+    /// judged), and starts again with progress. A cover or the screen newly holding still starts it too, but only once
+    /// until something makes progress (`stillArmAt`): content that changes every few seconds (a carousel) would otherwise
+    /// keep it on with no cover ever lifting.
+    var settling: Bool {
+        guard !rulesBeforeRunSix && energyMode == .full, let since = settleCause else { return false }
+        let armed = max(lastProgressAt, stillArmAt, mayArmOnStillness ? since : -.infinity)
+        return paceNow - armed < Self.settleWithoutProgress
+    }
+    /// When what can speed the budget up now began to (covers that can lift holding still, or work left on a still
+    /// screen), or nil when there is none.
+    var settleCause: TimeInterval? {
+        let still = paceNow - lastNewPixelsAt >= Self.settleStillFor
+        let lifting = held.filter { h in
+            !h.everFlagged && (h.fromOverload || h.fromMotion) && paceNow - (h.stillSince ?? paceNow) >= Self.settleStillFor
+        }
+        let work = still && (!dueAgain.isEmpty || pending.contains { r in !faultPending.contains(r) })
+        guard !lifting.isEmpty || work else { return nil }
+        let newestStill = lifting.compactMap { $0.stillSince.map { $0 + Self.settleStillFor } }.max() ?? -.infinity
+        return max(newestStill, still ? lastNewPixelsAt + Self.settleStillFor : -.infinity)
+    }
+    /// The last time something newly holding still started the faster budget (for `settling`).
+    var stillArmAt: TimeInterval = -.infinity
+    /// Stillness may start the faster budget the first time, and again only after progress since it last did.
+    var mayArmOnStillness: Bool { stillArmAt == -.infinity || lastProgressAt >= stillArmAt }
+    /// How long the faster budget lasts without progress (seconds): a cover that can never finish a round (an entry
+    /// dearer than any call) must not keep it for ever. A working value: a round of the virtual Mac's desktop at the
+    /// faster pace took about 7 s.
+    public static let settleWithoutProgress: TimeInterval = 10
+    /// The last time a cover's clean count rose or a part waiting to be judged again was judged (for `settling`).
+    var lastProgressAt: TimeInterval = -.infinity
+    /// Pictures left over because a model failed on them (part of `pending`): they never speed the budget up.
+    var faultPending: [CGRect] = []
+    /// How long a cover's content (or, for pictures left over, the screen) must have held still before the budget speeds
+    /// up for it (seconds). A working value: longer than the once-a-second redraws the virtual Mac showed.
+    public static let settleStillFor: TimeInterval = 2
+    /// The time of the last look, and of the last frame with new pixels (for `settling`).
+    var paceNow: TimeInterval = 0
+    var lastNewPixelsAt: TimeInterval = -.infinity
+    /// Sets the budget's pace from what is held now (after refilling at the pace it had until now).
+    func paceBudget(_ now: TimeInterval) {
+        paceNow = now
+        bucket.refill(now: now)
+        let on = settling
+        if on, mayArmOnStillness, let since = settleCause, since > stillArmAt { stillArmAt = since }
+        bucket.rate = on ? budgetShare * Self.settlingBoost : budgetShare
+    }
     /// Work that must not wait for the slower pace of looks: new pictures left over, parts of a full re-judge a look had
     /// no time for, and the background clean checks of pictures shown clear (a check that flags must cover as soon as on
     /// main). The app then looks every tick, not every `EnergyMode.lookEvery`.
     public var hasLeftOverWork: Bool { !pending.isEmpty || !dueAgain.isEmpty || secondChecksWanted }
+    /// Looks come every tick (`Register.TICK`), not every `EnergyMode.lookEvery`: work left over, or, at full power, covers
+    /// waiting to lift that were never found flagged. A look at a still screen with such covers judges them again within
+    /// the budget (one call for all the covers a call made, step 3b), and the budget comes in faster meanwhile
+    /// (`settlingBoost`): looked at once a second, a look could judge only what one look's time allows
+    /// (`JUDGE_CALL_WALL`), and the covers took that much longer to lift. With nothing to lift and nothing left over (a
+    /// flagged picture covered for good included), the pace is the energy mode's, as before.
+    public var looksEveryTick: Bool { hasLeftOverWork || settling }
 
     /// What the pipeline holds now, in counts only (for the lab event log and tests; nothing about screen content).
     public struct Diagnostics: Sendable, Equatable {
@@ -301,7 +404,7 @@ public final class DisplayPipeline {
     /// Drops every cover and all memory of the screen (used when the owner pauses, in practice state only).
     public func reset() {
         held = []; pending = []; dueAgain = []; lastDrawn = []; dueSince = [:]; lastWindows = []; lastImage = nil; lastMap = nil; lastFullPass = nil; lastLookAt = nil
-        saving = [:]; saverReserve = 0; reserveAt = nil
+        saving = [:]; saverReserve = 0; reserveAt = nil; originServed = [:]; prevOrigins = []; lastNewPixelsAt = -.infinity; lastProgressAt = -.infinity; stillArmAt = -.infinity; faultPending = []
         lastBounds = [:]; overloadSince = [:]; hot = []; contentOffset = [:]; rowCache = [:]; lastFrameTime = nil
         judgedGeneration = nil; lastDirtyCheck = nil; checkBase = nil; reportedSince = []; secondChecksDue = false; secondChecksUntil = nil
         promptJudged = []; lastBase = nil; promptCoverFirst = [:]; promptPictures = [:]; promptLookDue = false
@@ -420,8 +523,9 @@ public final class DisplayPipeline {
         }
         runSerial += 1
         talliedThisRun = []
+        paceBudget(now)
         // Only still time counts towards the second checks' bound: a frame with new pixels starts it again.
-        if !idle { secondChecksUntil = nil }
+        if !idle { secondChecksUntil = nil; lastNewPixelsAt = now }
         // Windows that moved or changed size since the last snapshot.
         var moved: [(JudgeTarget, CGRect, CGRect)] = []
         for (t, old) in lastBounds { if let nb = snapshot.bounds(of: t), nb != old { moved.append((t, old, nb)) } }
@@ -452,6 +556,9 @@ public final class DisplayPipeline {
         for i in held.indices {
             if let m = moved.first(where: { $0.0 == held[i].target }) {
                 held[i].round = []
+                // A window that changed size laid its content out again: the call that made the cover no longer stands for
+                // what it holds. It is judged at its own size from now on.
+                if m.1.size != m.2.size { held[i].call = nil }
                 // The window moved: what the cover hides now must be what it hid before, moved with it, or its count starts
                 // again (a change under a cover during a move is a change like any other).
                 guard newPixels else { continue }
@@ -462,12 +569,13 @@ public final class DisplayPipeline {
                    MotionFinder.matches(old: prev, new: img, r: nowPx, t: Translation(dx: nowPx.x - wasPx.x, dy: nowPx.y - wasPx.y)) {
                     continue
                 }
-                held[i].clean = 0
+                held[i].clean = 0; held[i].stillSince = now
                 continue
             }
+            if held[i].stillSince == nil { held[i].stillSince = now }
             guard newPixels else { continue }
             if let g = fullRect(held[i], snapshot, visible), coverChanged(g) {
-                held[i].clean = 0; held[i].round = []
+                held[i].clean = 0; held[i].round = []; held[i].stillSince = now
             } else if !held[i].round.isEmpty {
                 held[i].round = held[i].round.filter { e in !entryChanged(map.toGlobal(e.rect)) }
             }
@@ -541,6 +649,7 @@ public final class DisplayPipeline {
         // What was left unjudged before this look (work left over, failures to judge again, a window turned hot).
         let pendingBefore = pending
         pending = []
+        faultPending = []
         dueAgain = []
 
         // 2. Split by window: one judge call per window (C05-6). Hot windows first; then the window under the
@@ -634,12 +743,14 @@ public final class DisplayPipeline {
             guard let prev = previous else { return false }
             return p.changed.allSatisfy { r in map.toPixels(r).map { !DirtyRegions.differ(prev, img, $0) } ?? false }
         }
+        /// How long what was judged and shown before may wait as it was to be judged again (`KEPT_WHILE_JUDGED_AGAIN`).
+        let keptFor = rulesBeforeRunSix ? Register.JUDGING_STALL : Register.KEPT_WHILE_JUDGED_AGAIN
         func onlyDue(_ p: TargetArea) -> Bool {
             let known: Bool
             if case .surface = p.target { known = true } else { known = lastBounds[p.target] != nil }
             return judged && sameWindows && known && !moved.contains(where: { $0.0 == p.target }) && !hot.contains(p.target)
                 && !fresh.contains(p.target) && !pendingBefore.contains { r in p.changed.contains { $0.intersects(r) } }
-                && now - (dueSince[p.target] ?? now) < Register.JUDGING_STALL && unchanged(p)
+                && unchanged(p) && now - (dueSince[p.target] ?? now) < keptFor
         }
         // What an entry left unjudged must cover (`mustCover`), block by block (`DirtyRegions.block` frame pixels): every
         // block that could show anything not judged before. Only a block that the last final plan showed in sight (no cover,
@@ -706,15 +817,18 @@ public final class DisplayPipeline {
             return merged
         }
         /// Whether a call's entries left unjudged may leave what was judged and shown before as it was (above): never for a
-        /// window that is hot or turned hot, a password prompt, a call with a model failure (a fault covers more), or a window
-        /// whose part has waited on `dueAgain` for `JUDGING_STALL` already (from then on it is covered, as before). A prompt
+        /// window that is hot or turned hot, a password prompt, or a call with a model failure (a fault covers more), and
+        /// for at most `KEPT_WHILE_JUDGED_AGAIN` (30 s, one full re-judge cycle) while it waits: after that the whole entry is
+        /// covered until judged. (5 s until the sixth live run: there the time-out grew the cover from what was unjudged to
+        /// the bounding box of two changes far apart, 72% of the display for ten minutes after 14 changed blocks, because
+        /// the budget stayed short.) Everything new, changed or never shown is covered as before, at once. A prompt
         /// changed by more than `promptLargeChange` is covered whole until judged again whole (`promptJudged`): left to the
         /// rule here, only its changed blocks were covered and the rest of it stayed in sight. A window that moved needs no
         /// rule of its own: a window that moved, opened or closed has its old and new bounds in `windowListChanges`, so
         /// nothing in it is left as it was.
         func mayKeep(_ t: JudgeTarget, _ v: FrameVerdict? = nil) -> Bool {
             canKeep && (v?.modelFaults ?? 0) == 0 && !(v?.hot ?? false) && !hot.contains(t) && !promptTargets.contains(t)
-                && now - (dueSince[t] ?? now) < Register.JUDGING_STALL
+                && now - (dueSince[t] ?? now) < keptFor
         }
         /// Splits a call's verdict: the entries it left unjudged are cut to what they must cover (`mustCover`); each one cut
         /// (in part or whole) is judged again at a later look, over its whole rectangle (`dueAgain`), so the same entry comes
@@ -746,16 +860,27 @@ public final class DisplayPipeline {
                 guard let changedBox = freshChange(p).boundingBox, let visBox = p.visible.boundingBox else { return nil }
                 return map.toPixels(changedBox.intersection(visBox))
             }
+            /// What the frame shows changed in a part, rectangle by rectangle (frame pixels). The bounding box of two changes
+            /// far apart (a window's title and its Dock icon) was most of the display, and all of it was blurred at once
+            /// though only its 14 blocks had changed; the rest was judged and shown before, and stays as it was (an early
+            /// plan keeps everything the last plan drew).
+            func changedPx(_ p: TargetArea) -> [PixelRect] {
+                guard let visBox = p.visible.boundingBox else { return [] }
+                if rulesBeforeRunSix { return px(p).map { [$0] } ?? [] }
+                return freshChange(p).compactMap { map.toPixels($0.intersection(visBox)) }
+            }
             func blurItems(_ r: PixelRect, _ vis: [CGRect], _ t: JudgeTarget) -> [CoverItem] {
                 let kind: CoverKind = ContainBlur.make(img, r).map { .blur($0) } ?? .plain
                 return vis.clipped(to: map.toGlobal(r)).map { CoverItem(rect: CoordinateSpace.snapOutward($0, pointsPerPixel: map.pointsPerPixel), kind: kind, source: t) }
             }
             let quarter = img.width * img.height / 4
+            // Large by the bounding box of what changed, as before: two changes far apart still get blurred at once (the
+            // picture finder takes as long over the box). Only the changed rectangles are blurred.
             let large = runEstimateMs > coverGoalMs ? parts.filter { (px($0)?.area ?? 0) >= quarter } : []
             if !large.isEmpty { timing.blurAtOnceFirings += 1 }
             let look = overrunFrames >= Register.OVERRUN_FRAMES ? parts : large
             if !large.isEmpty {
-                early = large.flatMap { p in px(p).map { blurItems($0, p.visible, p.target) } ?? [] }
+                early = large.flatMap { p in changedPx(p).flatMap { blurItems($0, p.visible, p.target) } }
                 timing.blurredAtOnce += large.count
                 publishEarly()
             }
@@ -769,7 +894,8 @@ public final class DisplayPipeline {
                         let keep = mayKeep(p.target)
                         for r in pics where !keep || !mustCover(r).isEmpty { found += blurItems(r, p.visible, p.target) }
                     } else if large.contains(where: { $0.target == p.target }) {
-                        unknown += blurItems(a, p.visible, p.target)   // this judge cannot say where its pictures are: stays blurred
+                        // This judge cannot say where its pictures are: what changed stays blurred.
+                        unknown += changedPx(p).flatMap { blurItems($0, p.visible, p.target) }
                     }
                 }
                 timing.blurredAtOnce += found.count
@@ -809,7 +935,8 @@ public final class DisplayPipeline {
         /// for (from what was set aside first); otherwise `normal`. No call is ever held back for another.
         func againBudget(_ key: CallKey, normal: Int) -> Int {
             savingUsed.insert(key)
-            // Never more than half of `JUDGING_STALL` on one entry: on a Mac that slow it is left (and its covers stay).
+            // Never more than half of `JUDGING_STALL` on one entry: on a Mac that slow it is left. Its covers stay, and what
+            // waits on it as judged before is covered once it has waited `KEPT_WHILE_JUDGED_AGAIN` (`mayKeep`).
             if let s = saving[key], Double(s.cost) * msPerJudgement > Register.JUDGING_STALL * 500 { saving[key] = nil }
             guard saverReady(key), let s = saving[key] else { return normal }
             bucket.give(saverReserve); saverReserve = 0
@@ -838,12 +965,12 @@ public final class DisplayPipeline {
             let spentMs = msSince(tRun)
             if spentMs >= partsWallMs {
                 // A part only due to be judged again (the `FULL_REJUDGE` rhythm), with nothing in it left unjudged and every
-                // pixel as in the last frame, shows what was judged before, unchanged, until its turn (at most
-                // `JUDGING_STALL`): it is not blurred for want of time. Anything left unjudged before, anything new, any
+                // pixel as in the last frame, shows what was judged before, unchanged, until its turn: it is not blurred for
+                // want of time. Anything left unjudged before, anything new, any
                 // pixel not as in the last frame (reported or not), a window that is hot, and every part of a look whose
                 // window list changed (a window moved, opened, closed or came forward) are blurred.
                 if onlyDue(p) {
-                    dueAgain += p.changed; if dueSince[p.target] == nil { dueSince[p.target] = now }
+                    addDue(p.changed); if dueSince[p.target] == nil { dueSince[p.target] = now }
                     timing.leftForLater += 1; continue
                 }
                 // Otherwise only what could show anything not judged before is blurred (`mustCover`): a window the size of
@@ -859,7 +986,7 @@ public final class DisplayPipeline {
                     }
                     if blurred != p.changed {
                         // What is blurred is work left over (`pending`); the rest of the part waits to be judged again.
-                        dueAgain += blurred.reduce(p.changed) { $0.subtracting($1) }.filter(\.hasArea)
+                        addDue(blurred.reduce(p.changed) { $0.subtracting($1) })
                         if dueSince[p.target] == nil { dueSince[p.target] = now }
                     }
                 }
@@ -933,21 +1060,29 @@ public final class DisplayPipeline {
             // entries it left over what was judged and shown before are judged again at the next looks, as they were.
             let (vCover, judgeAgain) = keepJudged(v, p.target)
             if !judgeAgain.isEmpty {
-                dueAgain += judgeAgain.clipped(to: visBox)
+                addDue(judgeAgain.clipped(to: visBox))
                 if dueSince[p.target] == nil { dueSince[p.target] = now }
             }
             // A part is judged again only by a call with budget. One given none (the bucket was empty), unchanged, waits
-            // on `dueAgain`, shown as judged before, while that may be (`onlyDue`); past it, it is blurred until judged.
+            // on `dueAgain`, shown as judged before, while that may be (`onlyDue`); past it, it is blurred until a call with
+            // budget judges it (its wait is not forgotten, so the next look without budget blurs it again, never shows it).
             if budget == 0 && dueSince[p.target] == nil && onlyDue(p) {
-                dueAgain += p.changed; dueSince[p.target] = now
+                addDue(p.changed); dueSince[p.target] = now
             } else if dueSince[p.target] != nil {
                 if budget > 0 {
-                    // Judged with budget: it waits no longer, unless this call left some of it to judge again.
-                    if judgeAgain.isEmpty { dueSince[p.target] = nil }
+                    // Judged with budget: it waits no longer, unless this call left some of it to judge again, or a model
+                    // failed in it (faults cover more: its wait goes on, and it is covered at the limit). A call that left
+                    // entries unjudged still ends it: those entries were covered where they are, and what is covered
+                    // stays covered until judged (`neverKept`), so nothing is in sight longer; a video's new frame, left
+                    // unjudged in every call, would otherwise cover its whole window after `KEPT_WHILE_JUDGED_AGAIN`.
+                    // Only a call that judged everything counts as progress (`settling`).
+                    if judgeAgain.isEmpty && v.modelFaults == 0 {
+                        dueSince[p.target] = nil
+                        if v.overloaded == 0 { lastProgressAt = now }
+                    }
                 } else if onlyDue(p) {
-                    dueAgain += p.changed
+                    addDue(p.changed)
                 } else {
-                    dueSince[p.target] = nil
                     pending += p.changed
                     leftOver += p.changed.compactMap { r in
                         map.toPixels(r).map { px in
@@ -1001,14 +1136,16 @@ public final class DisplayPipeline {
                 let since = overloadSince[p.target] ?? now
                 overloadSince[p.target] = since
                 if now - since >= Register.TIME_TO_COVER {
-                    newCovers += slownessCovers(vCover, target: p.target, origin: o, map: map)
+                    newCovers += slownessCovers(vCover, target: p.target, origin: o, map: map, callArea: map.toGlobal(area))
                 }
                 // What is left for later is what this call left unjudged: each entry it did not reach, where it stands
                 // (`leftUnjudged`). Every other entry of the call was judged, served from the clean cache or shown as
                 // judged before on the same pixels; every entry left unjudged is held covered (or blurred) where it
                 // stands until it has its own clean rounds (`covers(from:)`).
                 if vCover.overloaded > 0 || judgeAgain.isEmpty {
-                    pending += leftUnjudged(vCover, map: map, within: map.toGlobal(area).intersection(visBox))
+                    let left = leftUnjudged(vCover, map: map, within: map.toGlobal(area).intersection(visBox))
+                    pending += left
+                    if v.modelFaults > 0 { faultPending += left }
                 }
             } else {
                 overloadSince[p.target] = nil
@@ -1041,6 +1178,99 @@ public final class DisplayPipeline {
                     && (fulls[k].map { $0.insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel).contains(gi) } ?? false)
             }.max { (fulls[$0]!.width * fulls[$0]!.height) < (fulls[$1]!.width * fulls[$1]!.height) }
         }
+        // Covers made for entries a call left unjudged, never flagged, all on show as their window's, and still wholly inside
+        // that call's area are judged again by that same call: one call for all the covers it made, over the same area with
+        // the window's slice grid, so they get the entries that made them, and those entries' clean judgements count for all
+        // of them at once (as a call over a window's changed area counts every cover inside it, `countCleanJudgements`).
+        // A cover ever flagged is never judged this way: it needs its own call, at its own size, every round.
+        // Judged each on its own instead, each cover's call made entries of its own (its own whole pass, its own slices,
+        // the pictures beside it cut to it) that needed clean rounds of their own, and a hundred such calls a look shared out
+        // the budget a judgement or two at a time: at launch the virtual Mac's three hundred covers spent three quarters of
+        // the budget that way for minutes. The call served longest ago goes first (the first in line for a saving before
+        // all), so a large one is never kept waiting by small ones.
+        // Calls of the same window whose areas overlap are made as one, over their bounding box: a launch, or a burst of
+        // changes, leaves covers from several calls over nearly the same area, and each such call judged the same pictures
+        // again. Every cover is still judged by a call over all of it (as a cover inside a call over a window's changed
+        // area is counted by that call).
+        var groups: [(target: JudgeTarget, area: CGRect, members: [Int])] = []
+        for i in waiting where held[i].countableInside && !rulesBeforeRunSix {
+            guard let c = held[i].call, let g = fulls[i], present(held[i].target, snapshot), shownWhole(held[i], snapshot, visible) else { continue }
+            let o = origin(of: held[i].target, snapshot)
+            let callG = c.offsetBy(dx: o.x, dy: o.y).intersection(d)
+            guard callG.hasArea, callG.insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel).contains(g) else { continue }
+            var area = callG, members = [i]
+            while let k = groups.firstIndex(where: { $0.target == held[i].target && $0.area.intersection(area).hasArea }) {
+                area = area.union(groups[k].area); members += groups[k].members
+                groups.remove(at: k)
+            }
+            groups.append((held[i].target, area, members))
+        }
+        var origins: [CallKey: [Int]] = [:]
+        for grp in groups { if let px = map.toPixels(grp.area) { origins[CallKey(target: grp.target, area: px), default: []] += grp.members } }
+        // A group's area shrinks when every cover of one of its calls has lifted: what it saved up for, and its place in
+        // line, go with it to its new area (the call is still the same window's, over what is left of it), so a dear entry
+        // is not sent to the back of the line each time covers lift.
+        // Keys are taken in a fixed order, and the old area overlapping most is chosen (dictionaries have no order, and
+        // the same screen must give the same covers in every run).
+        let place = { (k: CallKey) in (k.area.area, k.area.y, k.area.x, k.area.w, k.area.h) }
+        for key in origins.keys.sorted(by: { place($0) < place($1) }) where saving[key] == nil || originServed[key] == nil {
+            let stale = { (k: CallKey) in
+                self.prevOrigins.contains(k) && origins[k] == nil && k.target == key.target && k.area.intersects(key.area)
+            }
+            let nearest = { (ks: [CallKey]) in
+                ks.filter(stale).max { a, b in
+                    let oa = a.area.intersection(key.area)?.area ?? 0, ob = b.area.intersection(key.area)?.area ?? 0
+                    return oa != ob ? oa < ob : place(a) > place(b)
+                }
+            }
+            if saving[key] == nil, let old = nearest(Array(saving.keys)) {
+                saving[key] = saving[old]; saving[old] = nil
+            }
+            if originServed[key] == nil, let old = nearest(Array(originServed.keys)) { originServed[key] = originServed[old] }
+        }
+        var originOrder = origins.keys.sorted { a, b in
+            let sa = originServed[a] ?? -1, sb = originServed[b] ?? -1
+            if sa != sb { return sa < sb }
+            return (a.area.area, a.area.y, a.area.x) < (b.area.area, b.area.y, b.area.x)
+        }
+        if let first = nextSaver, saverReady(first), let j = originOrder.firstIndex(of: first) { originOrder.insert(originOrder.remove(at: j), at: 0) }
+        for key in originOrder {
+            let spent = msSince(tRun)
+            guard spent < callWallMs || checked == 0 else { break }
+            let members = origins[key]!.filter { !countedInside.contains($0) }
+            guard !members.isEmpty else { continue }
+            bucket.refill(now: now)
+            var budget = judged ? min(bucket.available, Register.DETECTOR_CALL_CAP) : Register.DETECTOR_CALL_CAP
+            budget = min(budget, Int(min(Double(Register.DETECTOR_CALL_CAP), max(Double(Self.recheckFloor), (callWallMs - spent) / msPerJudgement))))
+            if judged { budget = againBudget(key, normal: budget) }
+            let ctx = JudgeContext(windowID: key.target.contextID, startsCovered: false, display: .trusted, isVideo: false, now: date,
+                                   sliceAnchor: sliceAnchor(key.target, snapshot, map))
+            tStage = clock()
+            let v = judger.judgeArea(img, context: ctx, within: key.area, budget: budget, progress: nil)
+            let callMs = msSince(tStage)
+            timing.judgeMs += callMs
+            noteCallCost(callMs, v)
+            timing.calls += 1; timing.judgements += v.judgements; timing.overloaded += v.overloaded
+            timing.rechecks += 1
+            checked += 1
+            // Served only when it could judge something: one given nothing keeps its place at the front.
+            if budget > 0 { originServed[key] = runSerial }
+            if judged { afterAgain(key, given: budget, v) }
+            noteSecondChecks(v, now: now)
+            if judged { bucket.spend(v.judgements) }
+            share(v, target: key.target, map: map, except: nil, skipping: Set(members))
+            for i in members {
+                countedInside.insert(i)
+                guard let g = fulls[i] else { continue }
+                if tally(i, v, over: g, map: map, img: img) == .flagged {
+                    held[i].flaggedWhen = now
+                    held[i].flaggedAt = g
+                }
+            }
+        }
+        originServed = originServed.filter { origins[$0.key] != nil }
+        prevOrigins = Set(origins.keys)
+
         for turn in turns {
             // At least one takes its turn every frame, however long the rest took, so none waits for ever.
             let spent = msSince(tRun)
@@ -1155,7 +1385,11 @@ public final class DisplayPipeline {
                 if v.secondChecksLeft > 0 { left = true }
                 // A model failure in a second check is a fault like any other: the entry is blurred or covered and judged
                 // again in the next call.
-                if v.overloaded > 0 { pending.append(map.toGlobal(area).intersection(visBox)) }
+                if v.overloaded > 0 {
+                    let left = map.toGlobal(area).intersection(visBox)
+                    pending.append(left)
+                    if v.modelFaults > 0 { faultPending.append(left) }
+                }
                 let wasHot = hot.contains(p.target)
                 if v.hot { hot.insert(p.target) }
                 if v.hot && !wasHot { pending += p.visible }
@@ -1165,7 +1399,7 @@ public final class DisplayPipeline {
             secondChecksDue = left
             if !left { secondChecksUntil = nil }
         }
-        saving = saving.filter { savingUsed.contains($0.key) || ($0.key == nextSaver && coverCalls.contains($0.key)) }
+        saving = saving.filter { savingUsed.contains($0.key) || ($0.key == nextSaver && (coverCalls.contains($0.key) || origins[$0.key] != nil)) }
         judged = true
         tStage = clock()
         defer { timing.planMs += msSince(tStage) }
@@ -1180,6 +1414,7 @@ public final class DisplayPipeline {
         clipToTargets(snapshot)
         mergeDuplicates()
         held.removeAll { fullRect($0, snapshot, visible) == nil }
+        defer { paceBudget(now) }
         for i in held.indices where held[i].missingSince == nil { held[i].lastGlobal = fullRect(held[i], snapshot, visible) }
         contentOffset = contentOffset.filter { visible[$0.key] != nil }
         served = served.filter { visible[$0.key] != nil }
@@ -1225,11 +1460,18 @@ public final class DisplayPipeline {
 
     /// Allowed by the founder on 4 December 2026 (pull request 41). When a call has no budget left for an entry, and part of that entry
     /// shows exactly what was judged and shown before (unchanged, in sight in the last plan), that part stays in sight
-    /// while the entry is judged again at the next looks, each tick, for at most `JUDGING_STALL` (5 s); only the rest is
-    /// covered. Most often this is the 30-second full re-judge of a still window. Those pixels were judged before, but
+    /// while the entry is judged again at the next looks, each tick, for at most `KEPT_WHILE_JUDGED_AGAIN`; only the rest
+    /// is covered. (Until the sixth live run this lasted at most `JUDGING_STALL`, 5 s.) Most often this is the 30-second full re-judge of a still window. Those pixels were judged before, but
     /// possibly only in smaller pieces, not at the whole pass's scale. Set to false to go back to covering every entry left
     /// unjudged at once, over all of it, as before.
     var leavesShownWhenOutOfTime = true
+
+    /// Tests only: the rules as they stood in the sixth live run (4 December 2026), for the replay that reproduces it
+    /// (`LiveReplayTests`). True turns off, together: covers judged again by the call that made them (step 3b), the faster
+    /// budget while covers are up (`settlingBoost`), looks every tick while covers are up (`looksEveryTick`), keeping what
+    /// was judged and shown before for `KEPT_WHILE_JUDGED_AGAIN` rather than `JUDGING_STALL` (`mayKeep`), and blurring at
+    /// once only what changed (`changedPx`).
+    var rulesBeforeRunSix = false
 
     /// Where the window list changed between two looks (global points): the old and new bounds of every window that opened,
     /// closed, moved, changed size, layer or opacity, and of every window whose place front to back among the windows in
@@ -1511,9 +1753,10 @@ public final class DisplayPipeline {
                    MotionFinder.matches(old: prev, new: img, r: dest, t: t) {
                     // The part that moved goes with its content; each part that did not stays, as a cover of its own.
                     for rest in [g].subtracting(inside) where rest.width >= 0.5 && rest.height >= 0.5 {
-                        var c = held[i]; c.rel = rest.offsetBy(dx: -o.x, dy: -o.y); c.clean = 0; c.round = []; split.append(c)
+                        var c = held[i]; c.rel = rest.offsetBy(dx: -o.x, dy: -o.y); c.clean = 0; c.round = []; c.call = nil; c.stillSince = nil; split.append(c)
                     }
                     held[i].rel = movedInside
+                    held[i].call = nil
                 } else {
                     // The content did not simply move: its new place is covered too (at most one copy per cover per frame,
                     // merged with what it overlaps, starting with no clean judgements). Only where this frame's pixels
@@ -1526,7 +1769,7 @@ public final class DisplayPipeline {
                         r.width >= 0.5 && r.height >= 0.5 && (map.toPixels(r).map { DirtyRegions.differ(prev, img, $0) } ?? true)
                     }
                     for r in [dest.intersection(areaG)] + outside where !r.isNull && r.width >= 0.5 && r.height >= 0.5 {
-                        var c = held[i]; c.rel = r.offsetBy(dx: -o.x, dy: -o.y); c.clean = 0; c.round = []; c.fromOverload = false; c.fromMotion = true
+                        var c = held[i]; c.rel = r.offsetBy(dx: -o.x, dy: -o.y); c.clean = 0; c.round = []; c.fromOverload = false; c.fromMotion = true; c.stillSince = nil
                         copies.append(c)
                     }
                 }
@@ -1598,6 +1841,7 @@ public final class DisplayPipeline {
     func covers(from v: FrameVerdict, target: JudgeTarget, origin o: CGPoint, img: RGBAImage, map: CaptureMap,
                 callArea: CGRect, visibleBox: CGRect) -> [Held] {
         func rel(_ r: PixelRect) -> CGRect { map.toGlobal(r).offsetBy(dx: -o.x, dy: -o.y) }
+        let callRel = callArea.offsetBy(dx: -o.x, dy: -o.y)
         let spansWindow = callArea.insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel).contains(visibleBox)
         func wholeOrArea() -> [Held] {
             if spansWindow { return [Held(target: target, rel: .null, whole: true, kind: .plain, clean: 0)] }
@@ -1612,7 +1856,8 @@ public final class DisplayPipeline {
                 continue
             case .cover:
                 if e.pass == .region || e.reason == .overload {
-                    out.append(Held(target: target, rel: rel(e.rect), whole: false, kind: .plain, clean: 0, fromOverload: e.reason == .overload))
+                    out.append(Held(target: target, rel: rel(e.rect), whole: false, kind: .plain, clean: 0, fromOverload: e.reason == .overload,
+                                    call: e.reason == .overload ? callRel : nil))
                 } else if e.pass == .slice {
                     let touched = regionEntries.filter { $0.rect.intersects(e.rect) }
                     if touched.isEmpty {
@@ -1627,7 +1872,8 @@ public final class DisplayPipeline {
             case .contain:
                 // A blurred copy of the region; if it cannot be made, a plain cover instead.
                 let kind: CoverKind = ContainBlur.make(img, e.rect).map { .blur($0) } ?? .plain
-                out.append(Held(target: target, rel: rel(e.rect), whole: false, kind: kind, clean: 0, fromOverload: e.reason == .overload))
+                out.append(Held(target: target, rel: rel(e.rect), whole: false, kind: kind, clean: 0, fromOverload: e.reason == .overload,
+                                call: e.reason == .overload ? callRel : nil))
             }
         }
         return out
@@ -1655,9 +1901,9 @@ public final class DisplayPipeline {
     /// (a change empties the rounds) is the same judgement. Covers that overlap then gather their clean judgements together
     /// instead of each judging the same borderline pictures again. A flag over a cover starts its count again here too.
     /// Counting still happens only in a call that spans the cover (`tally`).
-    func share(_ v: FrameVerdict, target: JudgeTarget, map: CaptureMap, except: Int? = nil) {
+    func share(_ v: FrameVerdict, target: JudgeTarget, map: CaptureMap, except: Int? = nil, skipping: Set<Int> = []) {
         let entries = v.regions.map { ($0, map.toGlobal($0.rect)) }
-        for i in held.indices where i != except && held[i].target == target {
+        for i in held.indices where i != except && !skipping.contains(i) && held[i].target == target {
             if v.coverWindow { held[i].clean = 0; held[i].round = []; held[i].everFlagged = true; continue }
             guard let g = held[i].missingSince == nil ? held[i].lastGlobal : nil else { continue }
             for (e, r) in entries where r.intersects(g) {
@@ -1687,6 +1933,7 @@ public final class DisplayPipeline {
               !(map.toPixels(g).map { OwnCoverColours.shown(in: img, $0) } ?? true) else { return .partial }
         held[i].clean += 1
         held[i].round = []
+        lastProgressAt = paceNow
         return .vote
     }
 
@@ -1697,9 +1944,10 @@ public final class DisplayPipeline {
     /// or on exactly these pixels before. (The rule was the whole window covered; on macOS 26 the Dock owns a window the
     /// size of the display, so that was the whole display, for minutes, over one small change.) To go back to the
     /// whole-window rule, return `[Held(target: target, rel: .null, whole: true, kind: .plain, clean: 0, fromOverload: true)]`.
-    func slownessCovers(_ v: FrameVerdict, target: JudgeTarget, origin o: CGPoint, map: CaptureMap) -> [Held] {
+    func slownessCovers(_ v: FrameVerdict, target: JudgeTarget, origin o: CGPoint, map: CaptureMap, callArea: CGRect) -> [Held] {
         v.regions.filter { $0.reason == .overload }.map { e in
-            Held(target: target, rel: map.toGlobal(e.rect).offsetBy(dx: -o.x, dy: -o.y), whole: false, kind: .plain, clean: 0, fromOverload: true)
+            Held(target: target, rel: map.toGlobal(e.rect).offsetBy(dx: -o.x, dy: -o.y), whole: false, kind: .plain, clean: 0, fromOverload: true,
+                 call: callArea.offsetBy(dx: -o.x, dy: -o.y))
         }
     }
 
@@ -1733,6 +1981,7 @@ public final class DisplayPipeline {
                 frame = CGRect(origin: .zero, size: display.bounds.size)
             }
             let r = held[i].rel.intersection(frame)
+            if let c = held[i].call { let cc = c.intersection(frame); held[i].call = cc.hasArea ? cc : nil }
             if r.hasArea { held[i].rel = r } else { held.remove(at: i) }
         }
     }
@@ -1760,6 +2009,7 @@ public final class DisplayPipeline {
             k.everFlagged = k.everFlagged || h.everFlagged
             k.fromOverload = k.fromOverload && h.fromOverload
             k.fromMotion = k.fromMotion || h.fromMotion
+            if k.call != h.call { k.call = nil }
             if h.flaggedAt != nil && (k.flaggedAt == nil || (h.flaggedWhen ?? 0) < (k.flaggedWhen ?? 0)) { k.flaggedAt = h.flaggedAt; k.flaggedWhen = h.flaggedWhen }
             if let m = h.missingSince { k.missingSince = min(k.missingSince ?? m, m) }
             if k.lastGlobal == nil { k.lastGlobal = h.lastGlobal }
@@ -1790,6 +2040,7 @@ public final class DisplayPipeline {
             // unjudged that it already holds all of changes nothing judged: its count and round stand (or a budget too
             // small for a busy window would start them again at every call, and nothing would ever lift).
             if !n.fromOverload || rel != held[i].rel { held[i].clean = 0; held[i].round = [] }
+            if rel != held[i].rel || n.call != held[i].call { held[i].call = nil }
             held[i].rel = rel
             held[i].kind = held[i].kind.stronger(n.kind)
             if !n.fromOverload || n.everFlagged { held[i].everFlagged = true }
