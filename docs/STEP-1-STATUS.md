@@ -136,7 +136,7 @@ Found then, and changed since (20 November): an authorization prompt (`SecurityA
 
 ## Covers under load (pull request 41)
 
-**For the founder to rule on.** When the 30-second full re-judge, or any call, has no budget left for an entry, the part of it that is unchanged and was in sight in the last plan now stays in sight for up to `JUDGING_STALL` (5 s). Meanwhile the entry is judged again at every tick, and only the rest of it is covered. Before, it was covered at once. Those pixels were judged before, but possibly only in smaller pieces, not at the whole pass's scale. The change sits behind one switch, `DisplayPipeline.leavesShownWhenOutOfTime`: set it to false to go back.
+**Ruled by the founder on 4 December 2026: allowed.** When the 30-second full re-judge, or any call, has no budget left for an entry, the part of it that is unchanged and was in sight in the last plan now stays in sight for up to `JUDGING_STALL` (5 s). Meanwhile the entry is judged again at every tick, and only the rest of it is covered. Before, it was covered at once. Those pixels were judged before, but possibly only in smaller pieces, not at the whole pass's scale. The behaviour sits behind one switch, `DisplayPipeline.leavesShownWhenOutOfTime`, which is on: set it to false to go back.
 
 When a call runs out of judgements, what it left unjudged now covers only the parts that could show anything not judged before. That means blocks that changed, were not in sight in the last plan, or are touched by a change in the window list. A part that shows exactly what was judged and shown before is judged again at a later look and stays as it was meanwhile, for at most `JUDGING_STALL`. The estimate of what one judgement costs no longer counts what each call costs whatever it judges.
 

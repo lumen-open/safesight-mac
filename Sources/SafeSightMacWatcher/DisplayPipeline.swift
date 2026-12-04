@@ -1223,7 +1223,7 @@ public final class DisplayPipeline {
         return out.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
     }
 
-    /// The founder's ruling point (pull request 41). When a call has no budget left for an entry, and part of that entry
+    /// Allowed by the founder on 4 December 2026 (pull request 41). When a call has no budget left for an entry, and part of that entry
     /// shows exactly what was judged and shown before (unchanged, in sight in the last plan), that part stays in sight
     /// while the entry is judged again at the next looks, each tick, for at most `JUDGING_STALL` (5 s); only the rest is
     /// covered. Most often this is the 30-second full re-judge of a still window. Those pixels were judged before, but
