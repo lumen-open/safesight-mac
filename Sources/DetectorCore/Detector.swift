@@ -316,9 +316,19 @@ public final class Detector {
         // is still judged, never stretched beyond 2:1.
         let thin = A.shortSide < Self.thinBelow && max(A.w, A.h) > 2 * A.shortSide
         let W = thin ? Self.grown(A, to: Self.thinBelow, width: frame.width, height: frame.height) : A
-        tasks.append(Task(rect: W, pieces: Self.pieces(W), pass: .whole, gridMember: false, key: VerdictCache.key(frame, W, pass: "whole", version: v, memo: frameKeys)))
+        // One judgement for one rectangle at one scale: an entry over exactly the rectangle of an earlier entry of this call,
+        // cut into the same pieces, is the same model input whatever its pass, so it takes that entry's key and shares its
+        // outcome (judged once per call, with fresh jitter, and remembered once). A cover judged at its own size was judged
+        // twice over: as the picture that made it and as the call's whole pass over the same pixels, under two keys, each
+        // needing its own clean checks. The first entry with a rectangle keeps its own key, so a picture keeps the rule a
+        // blur can apply under (`blurCanApply`, `settledForBlur`), which is the stricter one.
+        func sharedKey(_ r: PixelRect, _ pieces: [PixelRect], pass: String) -> ExactKey {
+            if let t = tasks.first(where: { $0.rect == r && $0.pieces == pieces }) { return t.key }
+            return VerdictCache.key(frame, r, pass: pass, version: v, memo: frameKeys)
+        }
+        tasks.append(Task(rect: W, pieces: Self.pieces(W), pass: .whole, gridMember: false, key: sharedKey(W, Self.pieces(W), pass: "whole")))
         for s in thin ? [] : Self.slices(A, size: config.sliceSize, stride: config.sliceStride, anchor: ctx.sliceAnchor) {
-            tasks.append(Task(rect: s, pieces: [s], pass: .slice, gridMember: false, key: VerdictCache.key(frame, s, pass: "slice", version: v, memo: frameKeys)))
+            tasks.append(Task(rect: s, pieces: [s], pass: .slice, gridMember: false, key: sharedKey(s, [s], pass: "slice")))
         }
 
         // Where a blur can apply to a picture region in this call: a small picture in a covered-start context

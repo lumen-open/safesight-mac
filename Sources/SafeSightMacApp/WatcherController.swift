@@ -406,6 +406,16 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
                 if check != lastPromptCheck { lastPromptCheck = check; LabEventLog.shared.log("prompt d=\(id) holes=[\(holes)] " + check) }
             }
             LabEventLog.shared.log("judge d=\(id) st=\(f.status.rawValue) dirty=\(f.dirty.map { String($0.count) } ?? "nil") ms=\(Int((ended - start) * 1000)) lat=\(Int((ended - f.time) * 1000)) items=\(plan.items.count) plain=\(plan.plainCount) whole=\(plan.wholeDisplay?.rawValue ?? "-") above=\(above) calls=\(t.calls) jd=\(t.judgements) ovl=\(t.overloaded) prov=\(t.provisionalMs.count) atOnce=\(t.blurredAtOnce) first=\(t.coveredFirst) fast=\(t.fastFlags) left=\(t.leftForLater) rechk=\(t.rechecks) held=\(g.heldPlain)/\(g.heldBlur)/\(g.heldWhole) pend=\(g.pending) tok=\(Int(g.tokens)) mpj=\(String(format: "%.1f", g.msPerJudgement)) est=\(Int(g.runEstimateMs)) over=\(g.overrunFrames)")
+            // The covers judged again in this look (step 3b): each call, by kind, with its budget, how many
+            // covers it judged, and why a cover had a call of its own. Counts and kinds only. The first 24 calls in full, then
+            // the totals.
+            let rk = p.lastRechecks
+            if !rk.isEmpty || t.sampledOut > 0 {
+                let each = rk.prefix(24).map { c in
+                    "\(c.kind.rawValue):\(c.budget):\(c.members)\(c.reason.map { ":" + $0.rawValue } ?? "")"
+                }.joined(separator: ",")
+                LabEventLog.shared.log("rechk d=\(id) n=\(rk.count) under2=\(rk.filter { $0.budget < 2 }.count) sampled=\(t.sampledOut) resting=\(t.coversResting) calls=[\(each)]")
+            }
         }
         #endif
         let judgeMs = (ended - start) * 1000, latencyMs = (ended - f.time) * 1000

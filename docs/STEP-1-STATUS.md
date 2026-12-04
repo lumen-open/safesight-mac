@@ -233,7 +233,7 @@ On this Mac the new code's own time per look is 3.5 ms (median) for frames with 
 
 - The launch replay was about 3 times too hopeful because it replayed session 1's desktop, while run 7 had Safari open. With run 7's window list and Safari's pictures, the replay is under half covered from 70.7 s (54 to 82 s with fewer or more borderline pictures). Live: 70 to 76 s.
 - **The clock-minute burst is fixed in the replay.** When a minute change of the clock fell on a full re-judge, a 16x2 pt cover at the menu bar's edge was judged by calls over Notification Center's whole window, each paying for every borderline picture in it. A group of covers whose bounding box is a sixteenth of its call's area or less is now judged by a call over that box (`groupShrinksBelow`, step 3b). Splitting groups by clusters of covers was tried first; it made new entries needing rounds of their own, and session 2's replay and the Dock strip got worse. Replayed: the cover held 1.0 s and the minute cost 234 judgements, against 9.2 s and 1184. Live it was about 10 s at 60–125 % CPU.
-- Small pictures now cost the students too in the replay (`studentCost`): every live call's judgements were even, 4 for a small piece. Only the clock scene uses it. With the replay's line-level picture lists the cost is far too high (the launch never clears), because the live finder proposes letters, not lines.
+- The replay charged 4 judgements for a small piece (`studentCost`), reading the live calls' even counts as small-picture models (students). The app's model bundle has no students: every piece costs 2, one for each family model, and the replay now charges that everywhere.
 - Tried and not kept, because the replay could not show they help and they are riskier:
   - calls of their own for far-apart changes in the window calls (step 3), and for clusters of covers (step 3b);
   - two clean rounds instead of four for covers never flagged (`UNFLAGGED_VOTE`);
@@ -253,6 +253,32 @@ Both come from one call per window over the bounding box of everything changed o
   1. Fewer than four clean rounds for covers never flagged.
   2. Remembering entries as clean after fewer than three clean checks, or remembering borderline ones.
   3. Dropping the whole pass from a cover's own rounds.
+
+## Judging the same evidence once (4 December 2026)
+
+After the seventh live run. Replayed with `LiveReplayRunSevenTests` and `JudgeOnceTests`; "before" is `rulesBeforeJudgeOnce` with the detector's old keys.
+
+**The replay put right first.** Its judge reported a call's entries in its order of work, not in the call's order, so every picture left unjudged went into the whole pass's cover: the launch replay held about 5 covers where the live run held about 470. It now reports them in the call's order (about 224 covers), and charges 2 judgements a piece (above).
+
+**What changed.**
+
+- **One judgement for one rectangle at one scale** (`Detector.judge`). An entry over exactly the rectangle of an earlier entry of the same call, cut into the same pieces, is the same model input: it takes that entry's key and outcome, so it is judged once per call, with fresh jitter, and remembered once. A cover's call over exactly its picture judged it twice, as the picture and as the whole pass, under two keys, each needing its own clean checks. The count of clean rounds and the jitter of each are unchanged.
+- **The slice grid of a window the size of the display** (Notification Center's and the Dock's on macOS 26) stays on the display's grid when content in it scrolls, so the slices of everything that held still keep their keys.
+- **Content that keeps changing wholly under plain covers** is judged about once a second, not at every frame, and at the next look once it holds still (`changingUnderCover`). Only when every changed point of the window's part changed in that frame and lies under that window's plain region covers; never under a blur, in a hot window, a moved window or a password prompt, nor for content that scrolled in that frame (its covers follow it, and it is judged at every frame as before). The covers over it whose content changed in that frame are not judged in it either: the change started their count again, so no such frame could lift them. Energy only.
+- The lab event log has a `rechk` line for every look with covers judged again: each call by kind, budget and covers, and why a cover had a call of its own.
+
+**Measured in the replay.**
+
+| Scene | Live run 7 | Before | After | Target |
+|---|---|---|---|---|
+| A. Launch with Safari: under half covered | 70 to 76 s | 80.0 s | 51.9 s | 40 s |
+| A, with Notification Center's window leaving at 12.4 s | (as above) | 75.3 s | 66.8 s | 40 s |
+| D. Busy page: under half covered after scrolling stops | 96 s | 84.2 s | 84.2 s | 60 s |
+| E. Animated canvas: covered while animating | 95 % | 0.75 | 0.75 | its own area |
+
+A is shorter from judging an entry once alone: the pipeline's rules alone leave it at 80.0 s and 75.3 s. D and E are not shorter in the replay: D's covers are judged again by the call that made them, and lifting them waits for four rounds of that call's entries at about 70 judgements a second; E's canvas is never wholly under plain covers (what a frame judged clean is in sight until the next), so every frame is judged, as it must be.
+
+**Tried and not kept.** Judging covers not wholly inside their call, or whose window left the list, with that call's other covers, each also at its own size in it: the launch with Notification Center leaving took 87 to 99 s, against 64.7 s with calls of their own (both measured with the next rule in place). Leaving out a call of step 3b given less than its cheapest entry (2) while its last call wanted judgements, holding its covers as they were: the live log shows 72 to 82 such calls a look after Notification Center's window left, nearly all given 0 or 1 judgement, but in the replay it saved under 2 s of the launch and held session 2 with text and borderline pictures under half covered 20 s later (76.6 s against 56.9 s) (likely because a call given nothing still finds what the cache gives; not traced). Leaving out a part that scrolled: covers then stopped following the content, and a busy page took 145 s to settle after it stopped scrolling, against 67 s. Judging overlapping covers with no call by one call over their bounding box: no scene made such clusters, and such a call cuts the pictures at a cover's edge differently from the cover's own call. Leaving out a window's part whenever its change lay under plain covers, with work left over in it: the launch took 91 s.
 
 ## What is tested, and how
 
