@@ -42,6 +42,10 @@ final class ReplayJudge: Judging {
     var hashMsPer10kPixels = 0.19
     var finderMsPer10kPixels = 0.75
     var clockNs: UInt64 = 1_000_000_000
+    /// What the small-picture models add per piece whose short side is under `containBelow` (64 pixels): live, every call's
+    /// judgements were even and a piece under 64 pixels cost 4 (two family models and two students).
+    var studentCost = 0
+    func cost(_ r: PixelRect, pieces: Int) -> Int { pieces * (2 + (r.shortSide < 64 ? studentCost : 0)) }
 
     init(width: Int, height: Int, pictures: [Picture]) {
         self.width = width; self.height = height
@@ -100,14 +104,14 @@ final class ReplayJudge: Judging {
             Self.fnv(&h, UInt64(p.id)); Self.fnv(&h, UInt64(bitPattern: Int64(p.version)))
             Self.fnv(&h, UInt64(c.x - p.rect.x)); Self.fnv(&h, UInt64(c.y - p.rect.y)); Self.fnv(&h, UInt64(c.w)); Self.fnv(&h, UInt64(c.h))
             return Task(key: Key(pass: .region, rect: PixelRect(x: 0, y: 0, w: c.w, h: c.h), content: h), rect: c,
-                        cost: 2 * Detector.pieces(c).count, borderline: p.borderline, flag: p.flagged, pass: .region)
+                        cost: cost(c, pieces: Detector.pieces(c).count), borderline: p.borderline, flag: p.flagged, pass: .region)
         }
         func big(_ r: PixelRect) -> Bool {
             r.w * r.h >= bigBorderlineFromPixels || (bigPassesBorderline && pictures.contains { $0.borderline && $0.rect.intersects(r) })
         }
         let thin = A.shortSide < Detector.thinBelow && max(A.w, A.h) > 2 * A.shortSide
         let W = thin ? Detector.grown(A, to: Detector.thinBelow, width: width, height: height) : A
-        out.append(Task(key: Key(pass: .whole, rect: W, content: content(W)), rect: W, cost: 2 * Detector.pieces(W).count,
+        out.append(Task(key: Key(pass: .whole, rect: W, content: content(W)), rect: W, cost: cost(W, pieces: Detector.pieces(W).count),
                         borderline: big(W), flag: false, pass: .whole))
         for s in thin ? [] : Detector.slices(A, size: 512, stride: 384, anchor: ctx.sliceAnchor) {
             out.append(Task(key: Key(pass: .slice, rect: s, content: content(s)), rect: s, cost: 2, borderline: big(s), flag: false, pass: .slice))

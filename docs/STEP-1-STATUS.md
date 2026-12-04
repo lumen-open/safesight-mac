@@ -229,6 +229,17 @@ On this Mac the new code's own time per look is 3.5 ms (median) for frames with 
 | Animated region: about its own area, nothing else | 0.54 from 10 s | its own area (1.1 times) until about 40 s, then 0.54 (missed after 30 s) |
 | New pictures covered while session 2 settles (0.5 s) | 83 to 367 ms | 54 to 382 ms |
 
+**After the seventh live run (4 December 2026).** Run 7 (of 4b7fd2d) replayed with `LiveReplayRunSevenTests`:
+
+- The launch replay was about 3 times too hopeful because it replayed session 1's desktop, while run 7 had Safari open. With run 7's window list and Safari's pictures, the replay is under half covered from 70.7 s (54 to 82 s with fewer or more borderline pictures). Live: 70 to 76 s.
+- **The clock-minute burst is fixed in the replay.** When a minute change of the clock fell on a full re-judge, a 16x2 pt cover at the menu bar's edge was judged by calls over Notification Center's whole window, each paying for every borderline picture in it. A group of covers whose bounding box is a sixteenth of its call's area or less is now judged by a call over that box (`groupShrinksBelow`, step 3b). Splitting groups by clusters of covers was tried first; it made new entries needing rounds of their own, and session 2's replay and the Dock strip got worse. Replayed: the cover held 1.0 s and the minute cost 234 judgements, against 9.2 s and 1184. Live it was about 10 s at 60–125 % CPU.
+- Small pictures now cost the students too in the replay (`studentCost`): every live call's judgements were even, 4 for a small piece. Only the clock scene uses it. With the replay's line-level picture lists the cost is far too high (the launch never clears), because the live finder proposes letters, not lines.
+- Tried and not kept, because the replay could not show they help and they are riskier:
+  - calls of their own for far-apart changes in the window calls (step 3), and for clusters of covers (step 3b);
+  - two clean rounds instead of four for covers never flagged (`UNFLAGGED_VOTE`);
+  - leaving content that keeps changing under covers unjudged between turns.
+- Still missed: C (the Dock strip), D (51 s at 100 % after scrolling) and E (95 % while a 58 % canvas animates). The replay does not reproduce them closely enough to fix them safely: its scenes of them swing by tens of seconds with small changes.
+
 **Not met.**
 - **A strip whose content is new at every redraw.** It costs about 35 judgements a redraw: its whole pass grown to 64 pixels (16) and the pictures it cuts, all new. At once a second that is about 24% of a core, before and after. For its first minute it covers its own 1% of the display. From about 70 s, what waits in its window past `KEPT_WHILE_JUDGED_AGAIN` to be judged again is covered as well: 8% of the display (14% before the fixes). Speeding the work up held it to its own area but cost 50% of a core, and saving energy may cover more, never show sooner.
 - **An animated region past 30 s.** The rest of its window waited longer than `KEPT_WHILE_JUDGED_AGAIN` to be judged again, so it is covered (0.54 of the display) until judged.

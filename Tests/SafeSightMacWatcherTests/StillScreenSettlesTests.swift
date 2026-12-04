@@ -689,17 +689,23 @@ final class CostJudge: Judging {
     }
 
     /// A cover ever found flagged needs its own call, at its own size, every round: never only the call that made it
-    /// (a picture can flag only when looked at closely). A cover never flagged beside it is judged by that call.
-    @Test func aCoverEverFlaggedIsJudgedAtItsOwnSizeNotByItsCall() {
+    /// (a picture can flag only when looked at closely). A cover never flagged beside it is judged by that call, over the
+    /// call's area (here, 200x150 points of a 600x400 call), or over its own box when it stands in a small corner of that
+    /// area (100x80: a thirtieth of it, `groupShrinksBelow`). Rewritten for the seventh live run, when the second case
+    /// was added: the flagged cover is still judged at its own size in both.
+    @Test(arguments: [CGSize(width: 200, height: 150), CGSize(width: 100, height: 80)])
+    func aCoverEverFlaggedIsJudgedAtItsOwnSizeNotByItsCall(plainSize: CGSize) {
         let t = JudgeTarget.window(number: 10, ownerPID: 500)
         let call = CGRect(x: 0, y: 0, width: 600, height: 400)
-        let plain = CGRect(x: 40, y: 40, width: 100, height: 80), flagged = CGRect(x: 300, y: 200, width: 120, height: 90)
+        let plain = CGRect(origin: CGPoint(x: 40, y: 40), size: plainSize), flagged = CGRect(x: 300, y: 200, width: 120, height: 90)
         var a = DisplayPipeline.Held(target: t, rel: plain, whole: false, kind: .plain, clean: 0, fromOverload: true)
         a.call = call
         var b = DisplayPipeline.Held(target: t, rel: flagged, whole: false, kind: .plain, clean: 0, fromOverload: true)
         b.call = call; b.everFlagged = true
         let calls = callsFor([a, b])
-        #expect(calls.contains { near($0, call) }, "the call that made them: \(calls)")
+        let small = plain.width * plain.height * DisplayPipeline.groupShrinksBelow <= call.width * call.height
+        #expect(calls.contains { near($0, small ? plain : call) }, "the call that made them, or the plain cover's own box: \(calls)")
+        #expect(!calls.contains { near($0, small ? call : plain) }, "not the other: \(calls)")
         #expect(calls.contains { near($0, flagged) }, "the flagged cover at its own size: \(calls)")
     }
 

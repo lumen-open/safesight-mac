@@ -145,6 +145,8 @@ public final class DisplayPipeline {
     var recheckTurn = 0
     /// The judgements a cover judged on its own gets even when the frame's time is used up.
     static let recheckFloor = 16
+    /// A group of covers whose bounding box is at most this fraction of its call's area is judged over that box (step 3b).
+    static let groupShrinksBelow: CGFloat = 16
     /// Frames in a row whose judging took longer than the goal.
     var overrunFrames = 0
     /// Runs so far, and the run in which each target last had judging time: targets with nothing new to judge (covers
@@ -1205,6 +1207,22 @@ public final class DisplayPipeline {
             }
             groups.append((held[i].target, area, members))
         }
+        // A group whose covers all stand in a small corner of its area (their bounding box a sixteenth of it or less,
+        // `groupShrinksBelow`) is judged by a call over that box, not over the whole area. The call that made them can be a
+        // window's whole visible area (a full re-judge, `FULL_REJUDGE`, of Notification Center's or the Dock's window, the
+        // size of the display on macOS 26): judged over all of it, every round of a 16x2-point cover at the menu bar's edge
+        // paid again for every borderline picture in the window, and the virtual Mac took about 40 calls, 10 s at 60–125 %
+        // CPU, to lift it after one minute change of the clock (seventh live run). The box holds all of every cover in the
+        // group, so each cover is still judged whole by one call, and only clean judgements over it count. A group whose
+        // covers spread wider keeps its area and the entries the window's own calls made (splitting those by clusters of
+        // covers made new entries needing rounds of their own, and session 2's replay cleared later).
+        if !rulesBeforeRunSix && !rulesBeforeRunSeven {
+            groups = groups.map { grp in
+                guard let box = grp.members.compactMap({ fulls[$0] }).boundingBox,
+                      box.width * box.height * Self.groupShrinksBelow <= grp.area.width * grp.area.height else { return grp }
+                return (grp.target, box, grp.members)
+            }
+        }
         var origins: [CallKey: [Int]] = [:]
         for grp in groups { if let px = map.toPixels(grp.area) { origins[CallKey(target: grp.target, area: px), default: []] += grp.members } }
         // A group's area shrinks when every cover of one of its calls has lifted: what it saved up for, and its place in
@@ -1472,6 +1490,9 @@ public final class DisplayPipeline {
     /// was judged and shown before for `KEPT_WHILE_JUDGED_AGAIN` rather than `JUDGING_STALL` (`mayKeep`), and blurring at
     /// once only what changed (`changedPx`).
     var rulesBeforeRunSix = false
+    /// The rules of the seventh live run (`LiveReplayRunSevenTests`). True turns off judging a group of covers that stand
+    /// in a small corner of its call's area over their own box (`groupShrinksBelow`, step 3b).
+    var rulesBeforeRunSeven = false
 
     /// Where the window list changed between two looks (global points): the old and new bounds of every window that opened,
     /// closed, moved, changed size, layer or opacity, and of every window whose place front to back among the windows in
