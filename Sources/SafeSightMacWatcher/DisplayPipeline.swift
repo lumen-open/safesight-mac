@@ -508,7 +508,7 @@ public final class DisplayPipeline {
         lastBounds = [:]; overloadSince = [:]; hot = []; contentOffset = [:]; rowCache = [:]; lastFrameTime = nil
         judgedGeneration = nil; lastDirtyCheck = nil; checkBase = nil; reportedSince = []; secondChecksDue = false; secondChecksUntil = nil
         promptJudged = []; lastBase = nil; promptCoverFirst = [:]; promptPictures = [:]; promptLookDue = false
-        promptChangedSince = [:]; promptFloorAt = [:]; promptJudgedArea = [:]
+        promptChangedSince = [:]; promptFloorAt = [:]; promptJudgedArea = [:]; recheckSinglesFirst = false
         cover(because: .notYetJudged)
     }
 
@@ -1270,12 +1270,15 @@ public final class DisplayPipeline {
         var checked = 0, inTurn = 0
         // Covers already judged in this look, on their own or by the call of a cover that holds them (see below).
         var countedInside: Set<Int> = []
+        // With the calls of single covers first in this look (`RECHECK_CALLS_TAKE_FAIR_TURNS`): the covers a group call is
+        // made for, judged only by it, as when the group calls go first (they are then counted before the others' turn).
+        var leftToGroups: Set<Int> = []
         let fulls = held.map { fullRect($0, snapshot, visible) }
         /// The largest waiting cover of the same window that holds all of cover `i` and is not judged yet in this look.
         func container(_ i: Int) -> Int? {
             guard countable(i), let gi = fulls[i] else { return nil }
             return waiting.filter { k in
-                k != i && !countedInside.contains(k) && held[k].target == held[i].target && held[k].flaggedAt == nil
+                k != i && !countedInside.contains(k) && !leftToGroups.contains(k) && held[k].target == held[i].target && held[k].flaggedAt == nil
                     && (fulls[k].map { $0.insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel).contains(gi) } ?? false)
             }.max { (fulls[$0]!.width * fulls[$0]!.height) < (fulls[$1]!.width * fulls[$1]!.height) }
         }
@@ -1366,18 +1369,21 @@ public final class DisplayPipeline {
             if sa != sb { return sa < sb }
             return (a.area.area, a.area.y, a.area.x) < (b.area.area, b.area.y, b.area.x)
         }
-        if let first = nextSaver, saverReady(first), let j = originOrder.firstIndex(of: first) { originOrder.insert(originOrder.remove(at: j), at: 0) }
+        let saverFirst = nextSaver.flatMap { saverReady($0) ? $0 : nil }
+        if let first = saverFirst, let j = originOrder.firstIndex(of: first) { originOrder.insert(originOrder.remove(at: j), at: 0) }
+        func groupCalls() {
         for key in originOrder {
             let spent = msSince(tRun)
             guard spent < callWallMs || checked == 0 else { break }
             let members = origins[key]!.filter { !countedInside.contains($0) }
             guard !members.isEmpty else { continue }
             bucket.refill(now: now)
-            var budget = judged ? min(bucket.available, Register.DETECTOR_CALL_CAP) : Register.DETECTOR_CALL_CAP
+            var budget = judged ? min(recheckAvailable, Register.DETECTOR_CALL_CAP) : Register.DETECTOR_CALL_CAP
             budget = min(budget, Int(min(Double(Register.DETECTOR_CALL_CAP), max(Double(Self.recheckFloor), (callWallMs - spent) / msPerJudgement))))
             if judged { budget = againBudget(key, normal: budget) }
-            let ctx = JudgeContext(windowID: key.target.contextID, startsCovered: false, display: .trusted, isVideo: false, now: date,
+            var ctx = JudgeContext(windowID: key.target.contextID, startsCovered: false, display: .trusted, isVideo: false, now: date,
                                    sliceAnchor: sliceAnchor(key.target, snapshot, map))
+            if overCoversFirst { ctx.firstOver = members.compactMap { fulls[$0].flatMap(map.toPixels) } }
             tStage = clock()
             let v = judger.judgeArea(img, context: ctx, within: key.area, budget: budget, progress: nil)
             let callMs = msSince(tStage)
@@ -1412,14 +1418,14 @@ public final class DisplayPipeline {
             }
             lastRechecks.append(record)
         }
-        originServed = originServed.filter { origins[$0.key] != nil }
-        prevOrigins = Set(origins.keys)
+        }
 
+        func singleCalls() {
         for turn in turns {
             // At least one takes its turn every frame, however long the rest took, so none waits for ever.
             let spent = msSince(tRun)
             guard spent < callWallMs || checked == 0 else { break }
-            if countedInside.contains(turn) { if turn != movedFirst { inTurn += 1 }; continue }
+            if countedInside.contains(turn) || leftToGroups.contains(turn) { if turn != movedFirst { inTurn += 1 }; continue }
             // A cover for unjudged entries held inside a larger one of the same window is judged by that one's call first,
             // which counts it if it judged a picture exactly there, at its own size; otherwise it is judged on its own next.
             let candidates = turn == movedFirst ? [turn] : (container(turn).map { [$0, turn] } ?? [turn])
@@ -1435,7 +1441,7 @@ public final class DisplayPipeline {
                     continue
                 }
                 bucket.refill(now: now)
-                var budget = judged ? min(bucket.available, Register.DETECTOR_CALL_CAP) : Register.DETECTOR_CALL_CAP
+                var budget = judged ? min(recheckAvailable, Register.DETECTOR_CALL_CAP) : Register.DETECTOR_CALL_CAP
                 budget = min(budget, Int(min(Double(Register.DETECTOR_CALL_CAP), max(Double(Self.recheckFloor), (callWallMs - spent) / msPerJudgement))))
                 let callKey = CallKey(target: held[i].target, area: area)
                 if judged { budget = againBudget(callKey, normal: budget) }
@@ -1485,7 +1491,7 @@ public final class DisplayPipeline {
                             && abs(r.maxX - gj.maxX) <= map.pointsPerPixel && abs(r.maxY - gj.maxY) <= map.pointsPerPixel
                     }
                 }
-                for j in waiting where j != i && !countedInside.contains(j) && held[j].target == held[i].target && countable(j) {
+                for j in waiting where j != i && !countedInside.contains(j) && !leftToGroups.contains(j) && held[j].target == held[i].target && countable(j) {
                     guard let gj = fullRect(held[j], snapshot, visible), slack.contains(gj), judgedAtItsOwnSize(gj) else { continue }
                     if tally(j, v, over: gj, map: map, img: img) == .flagged {
                         if held[j].flaggedAt != gj || now - (held[j].flaggedWhen ?? now) >= Register.RECHECK_FLAGGED_EVERY { held[j].flaggedWhen = now }
@@ -1497,6 +1503,32 @@ public final class DisplayPipeline {
                 }
             }
         }
+        }
+
+        // Which kind of call goes first (`RECHECK_CALLS_TAKE_FAIR_TURNS`): in a look with both, the group calls in one look
+        // and the calls of single covers in the next, so a group whose covers cannot lift (what is under them keeps
+        // changing) does not take what the bucket holds at every look while a single cover waits behind it with 0 or 1
+        // judgement. The call saving up that can be served now goes first, whatever its kind. Only the order changes: each
+        // cover is judged by the same call as before, and counts its rounds as before.
+        let grouped = Set(origins.values.joined())
+        let singlesWaiting = turns.contains { !grouped.contains($0) }
+        var singlesFirst = false
+        if fairTurns && !origins.isEmpty && singlesWaiting {
+            if let first = saverFirst, origins[first] != nil { singlesFirst = false }
+            else if saverFirst != nil && movedFirst != nil { singlesFirst = true }
+            else { singlesFirst = recheckSinglesFirst; recheckSinglesFirst.toggle() }
+        }
+        if singlesFirst {
+            leftToGroups = grouped
+            singleCalls()
+            leftToGroups = []
+            groupCalls()
+        } else {
+            groupCalls()
+            singleCalls()
+        }
+        originServed = originServed.filter { origins[$0.key] != nil }
+        prevOrigins = Set(origins.keys)
         if !waiting.isEmpty { recheckTurn = (recheckTurn + (movedFirst == nil ? max(1, checked) : inTurn)) % max(1, waiting.count) }
 
         // 3c. Second clean checks, as part of the looks at a still screen (`needsAnotherLook`; `VerdictCache.CLEAN_CHECKS`).
@@ -1648,6 +1680,30 @@ public final class DisplayPipeline {
     var rulesBeforeFlaggedOwnSize = false
     /// Whether a cover ever flagged has its clean rounds only from calls of its own size (`FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY`).
     var flaggedRoundsOwnSizeOnly: Bool { Register.FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY && !rulesBeforeFlaggedOwnSize }
+    /// Tests only: `RECHECK_CALLS_TAKE_FAIR_TURNS` whatever the switch says (nil: as the switch says; false: the rule
+    /// before, step 3b's group calls always go first).
+    var fairTurnsForTests: Bool?
+    /// Whether step 3b's calls take turns by kind (`RECHECK_CALLS_TAKE_FAIR_TURNS`; never with `rulesBeforeRunSix`).
+    var fairTurns: Bool { (fairTurnsForTests ?? Register.RECHECK_CALLS_TAKE_FAIR_TURNS) && !rulesBeforeRunSix }
+    /// Whether the calls of a single cover go first in the next look of step 3b that has both kinds of call.
+    var recheckSinglesFirst = false
+    /// Tests only: `RECHECK_JUDGES_OVER_COVERS_FIRST` whatever the switch says (nil: as the switch says).
+    var overCoversFirstForTests: Bool?
+    /// Whether a group call of step 3b judges the entries over its covers first (`RECHECK_JUDGES_OVER_COVERS_FIRST`).
+    var overCoversFirst: Bool { overCoversFirstForTests ?? Register.RECHECK_JUDGES_OVER_COVERS_FIRST }
+    /// Tests only: `RECHECK_KEEPS_A_RESERVE_FOR_NEW_PIXELS` whatever the switch says (nil: as the switch says; false: the
+    /// rule before, step 3b takes what the bucket holds).
+    var reserveForTests: Bool?
+    /// Whether step 3b leaves `recheckReserve` in the bucket (`RECHECK_KEEPS_A_RESERVE_FOR_NEW_PIXELS`; never with
+    /// `rulesBeforeRunSix`).
+    var keepsReserve: Bool { (reserveForTests ?? Register.RECHECK_KEEPS_A_RESERVE_FOR_NEW_PIXELS) && !rulesBeforeRunSix }
+    /// What step 3b leaves in the bucket for new pixels: half its depth, as the background second checks do (step 3c).
+    static let recheckReserve = Int(Register.JUDGEMENT_BURST / 2)
+    /// What step 3b may spend now: what the bucket holds, above `recheckReserve` with the reserve. The call first in line
+    /// for a saving (`againBudget`) is served as before, from what it set aside and the whole bucket: what it saves up for
+    /// is an entry dearer than the calls before it could pay, and keeping the reserve from it too would leave it, and every
+    /// call in line behind it, waiting longer.
+    var recheckAvailable: Int { keepsReserve ? max(0, bucket.available - Self.recheckReserve) : bucket.available }
     /// Whether held cover `i` may be counted inside a larger call in this look: never one whose content moved in this look.
     func countable(_ i: Int) -> Bool {
         guard scrolledCoversCount else { return held[i].countableInside }

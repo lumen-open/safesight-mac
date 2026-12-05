@@ -122,7 +122,7 @@ final class RuleJudge: Judging {
         return j
     }
 
-    func run(_ all: [Task], budget: Int, only: ((Task) -> Bool)? = nil) -> FrameVerdict {
+    func run(_ all: [Task], budget: Int, only: ((Task) -> Bool)? = nil, firstOver: [PixelRect]? = nil) -> FrameVerdict {
         serial += 1; calls += 1
         var verdicts: [RegionVerdict] = []
         var left = budget, spent = 0, nextCost = 0, overloaded = 0
@@ -136,6 +136,12 @@ final class RuleJudge: Judging {
         }
         if let w = fresh.firstIndex(where: { $0.key.pass == .whole }), w > 1 { fresh.insert(fresh.remove(at: w), at: 1) }
         again.sort { seenAt[$0.key]! < seenAt[$1.key]! }
+        // As the detector with `JudgeContext.firstOver`: entries over the covers first.
+        if let over = firstOver {
+            func isOver(_ t: Task) -> Bool { over.contains { $0.intersects(t.rect) } }
+            fresh = fresh.filter(isOver) + fresh.filter { !isOver($0) }
+            again = again.filter(isOver) + again.filter { !isOver($0) }
+        }
         for t in cached { verdicts.append(RegionVerdict(rect: t.rect, display: t.flag ? .cover : .clear, reason: t.flag ? .bothFamilies : .judgedClean, pass: t.key.pass)) }
         var judged: [Key: Bool] = [:]
         for t in fresh + again {
@@ -177,7 +183,7 @@ final class RuleJudge: Judging {
             let out = all.map { RegionVerdict(rect: $0.rect, display: $0.key.pass == .region ? .contain : .cover, reason: .overload, pass: $0.key.pass) }
             return FrameVerdict(regions: out, coverWindow: false, strike: false, hot: false, judgements: 0, overloaded: out.count)
         }
-        var v = run(all, budget: budget)
+        var v = run(all, budget: budget, firstOver: context.firstOver)
         v.overheadMs = lastOverheadMs
         onCall?(area, budget, v)
         return v

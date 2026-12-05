@@ -111,6 +111,10 @@ public struct JudgeContext: Sendable {
     public var sliceAnchor: SliceAnchor?
     /// Where the owner is looking (the pointer), in frame pixels: pictures nearest it are judged first.
     public var focus: PixelRect?
+    /// The covers a call judges again over (frame pixels), or nil: entries over them are judged before the others, each
+    /// group in the usual order, except entries judged earlier and due to be judged again (`DetectorConfig.rejudgeAfter`),
+    /// which keep their place among those over the covers. Every entry is still judged when the budget allows.
+    public var firstOver: [PixelRect]? = nil
     public init(windowID: UInt64, startsCovered: Bool, display: DisplayTrust = .trusted, isVideo: Bool = false, now: Date = Date(),
                 sliceAnchor: SliceAnchor? = nil, focus: PixelRect? = nil) {
         self.windowID = windowID; self.startsCovered = startsCovered; self.display = display; self.isVideo = isVideo; self.now = now
