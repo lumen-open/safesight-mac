@@ -57,6 +57,12 @@ public enum Register {
     /// A cover judged on its own and found flagged on a place that has not changed is judged again this often (a
     /// borderline place is not covered for good). Not in the register; a working value.
     public static let RECHECK_FLAGGED_EVERY: TimeInterval = 3
+    /// The founder's decision of 5 December 2026: a plain cover made where scrolled content went, or one that a copy of
+    /// scrolled content merged into, that no picture ever flagged, may be counted by a larger call (as a cover for entries
+    /// left unjudged is), and grouped with other such covers, instead of each being judged at its own size every round.
+    /// It needs the same four clean rounds, each of every pixel it hides; any change under it starts them again; it is not
+    /// counted in the look its content moved in; any flag over it makes it a flag's cover again. False: the rules before.
+    public static let SCROLLED_COVERS_COUNT_INSIDE = true
     /// How long the models may take to warm up when the detector loads (`Detector.warmUp`), every display covered whole
     /// meanwhile. Past it, the detector counts as failed: the displays stay covered whole and the repair card offers to
     /// try again. Not in the register; a working value, well above the measured warm-up (spec/detector-contract.md).

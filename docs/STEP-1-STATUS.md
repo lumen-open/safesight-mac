@@ -285,7 +285,7 @@ D is not shorter in the replay: its covers are judged again by the call that mad
 **The eighth, ninth and tenth live runs.** The eighth (sharing on, and an earlier version of this change that anchored the slice grid of a display-sized window to the display) stayed at least 95.8 % covered for 297 s after a long scroll (run 7: under half at 96 s). The ninth (sharing off, slice grid as on main) was still about 100 % covered for 276 s after the scroll, so the anchoring was not the cause; it is gone all the same, and a test pins that the grid follows scrolled content in every window. The tenth ran main and the ninth run's build one after the other under the same conditions: at D they behaved about the same, both 100 % covered for 1 to 2 minutes after the scroll stopped and under 10 % from about 3½ minutes. So the ninth run's D came from its conditions or chance, not from this change; and main, too, stays covered for minutes after a busy page stops. What the logs and the code show:
 
 - On macOS 26 the Dock's window (and, at launch, Notification Center's) is the size of the display and in front of every app, so a page scrolling in Safari scrolls in the Dock's window, and every cover on it is the Dock's.
-- `rechk`'s reason `flagged` means a cover that is not one of the unflagged covers for unjudged entries counted inside a larger call. It does not mean a harmless picture was taken for explicit content. On a scrolled page most such covers are marked by scrolling, not by any flag: where a cover's content moves onto another cover, the copy merges into it and marks it as once flagged (a copy hides something new; as on main since #37).
+- `rechk`'s reason `flagged` means a cover that is not one of the unflagged covers for unjudged entries counted inside a larger call. It does not mean a harmless picture was taken for explicit content. On a scrolled page most such covers are marked by scrolling, not by any flag: where a cover's content moves onto another cover, the copy merges into it and marks it as once flagged (a copy hides something new; as on main since #37, until the change of 5 December below).
 - Covers marked so are judged by calls of their own at their own size, one at a time. On the virtual Mac a look stops starting calls after `JUDGE_CALL_WALL` (250 ms), and at 10 to 13 ms a judgement the look's other work and one call of 16 judgements (`recheckFloor`, the least a call is given) use it up, so a look judges one such cover. That pacing is main's.
 - In the eighth run those covers merged into one plain cover the size of the display below the menu bar: a flag (or a cover over one) that overlaps a cover grows it over every cover it touches and marks it as once flagged (as on main). Its own calls over 1024x738 points hold hundreds of entries; the borderline ones never come from the cache, a jittered flag of any of them starts the count again, and the budget left gave each call 10 to 26 judgements. It lifted at 1107.99 s, which is also why scene E's last cover lifted 59.4 s after its animation stopped.
 - Capture to plan, 90th percentile 526 ms against 266 ms (eighth run): the looks of those minutes took 200 to 560 ms each, nearly all of it judging; the pipeline's own work is a few milliseconds (above).
@@ -300,6 +300,44 @@ D is not shorter in the replay: its covers are judged again by the call that mad
 - **Options, not done:** a cover that a scrolled copy or a flag merges into could keep its state (unflagged, counted with its call's other covers), with the copy or flag kept as a cover of its own at its own size, instead of growing into one cover marked as flagged; a cover grown that large could be split; and a look at a still screen could judge more than one such cover before its time runs out. Each changes which covers are marked as flagged, or how long a look may take.
 
 **Tried and not kept.** Content changing under plain covers judged about once a second (above), and before it two wider forms of it: leaving out a part that scrolled (covers then stopped following the content, and a busy page took 145 s to settle after it stopped scrolling, against 67 s), and leaving out a window's part whenever its change lay under plain covers, with work left over in it (the launch took 91 s). The slice grid of a display-sized window anchored to the display (above). Judging covers not wholly inside their call, or whose window left the list, with that call's other covers, each also at its own size in it: the launch with Notification Center leaving took 87 to 99 s, against 64.7 s with calls of their own. Leaving out a call of step 3b given less than its cheapest entry (2) while its last call wanted judgements, holding its covers as they were: the live log shows 72 to 82 such calls a look after Notification Center's window left, nearly all given 0 or 1 judgement, but in the replay it saved under 2 s of the launch and held session 2 with text and borderline pictures under half covered 20 s later (76.6 s against 56.9 s) (likely because a call given nothing still finds what the cache gives; not traced). Judging overlapping covers with no call by one call over their bounding box: no scene made such clusters, and such a call cuts the pictures at a cover's edge differently from the cover's own call.
+
+## Covers of scrolled content counted by a larger call (5 December 2026)
+
+The founder's decision of 5 December 2026, built behind one switch, `SCROLLED_COVERS_COUNT_INSIDE` (Constants.swift), **on**. Tests can still run the rules before it (`rulesBeforeScrollCovers`).
+
+**What changed.**
+
+- A plain cover made where scrolled content went (a copy, `fromMotion`), and a cover that such a copy merged into, is judged as a cover for entries left unjudged is: it may be counted by a larger call that holds all of it, and grouped with other such covers in step 3b, instead of having a call of its own size every round.
+- A copy of scrolled content merging into a cover no longer marks that cover as once flagged. It starts the cover's count again, as before, and is recorded as `scrolledInto`. "Once flagged" (`everFlagged`) now means only what its name says: a picture under it, or under a cover merged into it, was flagged.
+- What stays as it was: a cover any picture flagged, a copy of such a cover, and any cover merged with one are judged by calls of their own size every round. A cover lifts after four clean rounds, each of every pixel it hides; any change under it starts them again; a flag found later over a counted cover marks it as once flagged and starts its count again. A cover whose content moved in a look is not counted by a larger call in that look. The half-second limit for covering what is left unjudged is unchanged. Nothing is shown before it is judged clean.
+- The covers that move with scrolled content, and the copies, are judged again by a call over the area the content moved in (on main they had no call, so they had calls of their own).
+- Whether covers speed the budget up (`settling`) is as on main: a cover a scrolled copy merged into does not.
+
+**What it gives up.** Those covers lose their own close-up check: content under them is shown on the larger call's four clean rounds, where before they also had a call of their own size every round. Covers of a flag keep theirs.
+
+**Measured.** A busy page in a release build (`ScrolledCoversTests.aScrolledBusyPageClearsSooner`: the Dock's display-sized window over Safari, 80 pictures and 32 lines of text a screen, every third picture borderline, scrolled 8 rows a frame for 60 s, then still):
+
+| From the stop | Rules before | Switch on |
+|---|---|---|
+| Under half covered | 73.0 s | 18.5 s |
+| Nothing covered | 74.8 s | 24.4 s |
+| Judgements spent | 4260 | 1368 |
+| Covers held a look | 166.9 | 148.2 |
+| Calls a look | 3.19 | 2.31 |
+| Calls of one cover a look | 2.71 | 1.27 |
+
+The replays of the seventh live run measure the same with the switch off and on, to the last figure:
+
+| Scene | Off | On |
+|---|---|---|
+| A. Launch with Safari: under half covered | 80.0 s | 80.0 s |
+| A, with Notification Center's window leaving | 75.3 s | 75.3 s |
+| D. Busy page: under half covered after scrolling stops | 84.2 s | 84.2 s |
+| E. Animated canvas: covered while animating | 0.75 | 0.75 |
+| The Dock strip at eight start times: first minute, later, judging (median) | 1 %, 6.3 %, 0.24 of a core | the same |
+| Clock-minute change: cover held, judgements | 1.84 s, 114 | 1.84 s, 114 |
+
+The replay of D does not reach this change: counted at every look, no cover in it moved with content or was made where content went, and all of its covers were made for entries left unjudged. The busy page above is where it shows. (The clock minute measures 114 judgements at 2be53cd too; the 112 written above is from before the last change to that replay.)
 
 ## What is tested, and how
 
