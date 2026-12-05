@@ -339,11 +339,6 @@ public final class Detector {
         for s in thin ? [] : Self.slices(A, size: config.sliceSize, stride: config.sliceStride, anchor: ctx.sliceAnchor) {
             tasks.append(Task(rect: s, pieces: [s], pass: .slice, gridMember: false, key: sharedKey(s, [s], pass: "slice")))
         }
-        // Only the entries over the given rectangles, and the whole pass (`JudgeContext.onlyOver`): built as above, so each
-        // has the key and pieces it would have had.
-        if let only = ctx.onlyOver, !secondChecksOnly {
-            tasks = tasks.filter { t in t.pass == .whole || only.contains { $0.intersects(t.rect) } }
-        }
 
         // Where a blur can apply to a picture region in this call: a small picture in a covered-start context
         // or on an untrusted display, or a picture under `hotBelow` in a hot window.

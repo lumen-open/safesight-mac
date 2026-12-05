@@ -204,13 +204,13 @@ public final class DisplayPipeline {
     /// Covers of windows that left the list take turns when they starve (`GONE_WINDOW_COVERS_TAKE_TURNS`, step 3b). Judged
     /// each at every look with what the bucket held after every other call, they were given 0 or 1 judgement nearly every
     /// time (the eleventh live run: about 100 such calls a second for minutes, the bucket at 0 or 1, the covers still up
-    /// after four minutes). Now one whose last call could afford no entry (judged none and left one unjudged) is left out
-    /// (`goneIdle`) until something under it changes, a call judges an entry inside it (which the cache may now give its own
-    /// call), or its turn comes: the cover whose turn it is (`goneTurn`, the one left out that was served longest ago) has a
-    /// share of what comes in set aside for it (`goneReserve`, `goneShare` of it), and is judged once that and the bucket
-    /// hold at least the entry its last call could not afford. The turn passes once its call completes an entry or could
+    /// after four minutes). Now one whose last call could afford no entry (judged none and left one unjudged) and completed
+    /// nothing is left out (`goneIdle`) until something under it changes, a call judges an entry inside it (which the cache
+    /// may now give its own call), or its turn comes: the cover whose turn it is (`goneTurn`, the one left out that was
+    /// served longest ago) has a share of what comes in set aside for it (`goneReserve`, `goneShare` of it), and is judged
+    /// once that and the bucket hold at least the entry its last call could not afford. The turn passes once its call completes an entry or could
     /// afford one, or after `goneTurnLongest`. Every other such cover is judged as before, except that once one such call in
-    /// a look could afford no entry, no other is made in that look with less than the cheapest entry.
+    /// a look could afford no entry and completed nothing, no other is made in that look with less than the cheapest entry.
     var goneTurn: CallKey?
     var goneTurnSince: TimeInterval = 0
     var goneServed: [CallKey: Int] = [:]
@@ -223,18 +223,20 @@ public final class DisplayPipeline {
     /// What a gone window's cover's last call could not afford when it judged nothing (`FrameVerdict.nextCost`): its turn
     /// waits for at least that much.
     var goneNeed: [CallKey: Int] = [:]
-    /// Gone windows' covers whose last call could afford no entry, with how many calls had made judgements by then
-    /// (`freshCount`) and since when the cover's content had held still: not judged again before their turn unless what is
-    /// under them changed, or a call that made judgements since had an entry inside one (that entry may be in the cache now,
-    /// for the cover's own call to find: a call given nothing still completes what the cache holds for it).
-    var goneIdle: [CallKey: (fresh: Int, still: TimeInterval?)] = [:]
-    /// The entries (global points) of every call that made judgements, numbered by call, for `goneIdle`.
-    var freshMarks: [(n: Int, rect: CGRect)] = []
-    var freshCount = 0
+    /// Gone windows' covers whose last call could afford no entry and completed nothing, with since when the cover's content
+    /// had held still and whether a call that made judgements since had an entry inside it: not judged again before their
+    /// turn unless what is under them changed, or such an entry was judged (it may be in the cache now, for the cover's own
+    /// call to find: a call given nothing still completes what the cache holds for it). One entry per cover, so nothing
+    /// grows while they wait.
+    var goneIdle: [CallKey: (still: TimeInterval?, judgedInside: Bool)] = [:]
+    /// Marks every cover left out (`goneIdle`) that holds an entry of a call that made judgements.
     func noteFresh(_ map: CaptureMap, _ v: FrameVerdict) {
-        guard goneTakeTurns, v.judgements > 0 else { return }
-        freshCount += 1
-        for e in v.regions where e.reason != .overload { freshMarks.append((freshCount, map.toGlobal(e.rect))) }
+        guard goneTakeTurns, v.judgements > 0, goneIdle.values.contains(where: { !$0.judgedInside }) else { return }
+        let entries = v.regions.filter { $0.reason != .overload }.map { map.toGlobal($0.rect) }
+        for (k, m) in goneIdle where !m.judgedInside {
+            let g = map.toGlobal(k.area).insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel)
+            if entries.contains(where: { g.contains($0) }) { goneIdle[k]?.judgedInside = true }
+        }
     }
     /// The gone windows' covers in the last look (`GONE_WINDOW_COVERS_TAKE_TURNS`): counts only, for the lab event log.
     public struct GoneLook: Sendable, Equatable {
@@ -243,8 +245,8 @@ public final class DisplayPipeline {
         /// Covers not judged in this look: their last call completed nothing and nothing changed (or the turn's cover, not
         /// yet enough set aside for it).
         public var skipped = 0
-        /// The budget given to the cover whose turn it is, if it was judged.
-        public var turnBudget: Int? = nil
+        /// The budget given to the cover whose turn it is, if it was judged, and what its last call could not afford.
+        public var turnBudget: Int? = nil, turnNeed: Int? = nil
     }
     public private(set) var lastGone = GoneLook()
     /// Held covers (by index) already judged in this run by their window's own call.
@@ -277,6 +279,8 @@ public final class DisplayPipeline {
         public var fill = 0, fillOf = 0, voted = false
         /// Judged no entry and left one unjudged: given less than the cheapest entry it had not yet (cache hits are free).
         public var short = false
+        /// The call of the gone window's cover whose turn it is (`GONE_WINDOW_COVERS_TAKE_TURNS`).
+        public var turn = false
     }
     public private(set) var lastRechecks: [RecheckCall] = []
     /// Pictures clearly clean so far are waiting for their remaining clean checks (`VerdictCache.CLEAN_CHECKS`, three), which
@@ -508,7 +512,7 @@ public final class DisplayPipeline {
     /// Drops every cover and all memory of the screen (used when the owner pauses, in practice state only).
     public func reset() {
         held = []; pending = []; dueAgain = []; lastDrawn = []; dueSince = [:]; lastWindows = []; lastImage = nil; lastMap = nil; lastFullPass = nil; lastLookAt = nil
-        saving = [:]; saverReserve = 0; reserveAt = nil; goneTurn = nil; goneServed = [:]; goneReserve = 0; goneNeed = [:]; goneIdle = [:]; freshMarks = []
+        saving = [:]; saverReserve = 0; reserveAt = nil; goneTurn = nil; goneServed = [:]; goneReserve = 0; goneNeed = [:]; goneIdle = [:]
         originServed = [:]; prevOrigins = []; lastNewPixelsAt = -.infinity; lastProgressAt = -.infinity; stillArmAt = -.infinity; faultPending = []
         lastBounds = [:]; overloadSince = [:]; hot = []; contentOffset = [:]; rowCache = [:]; lastFrameTime = nil
         judgedGeneration = nil; lastDirtyCheck = nil; checkBase = nil; reportedSince = []; secondChecksDue = false; secondChecksUntil = nil
@@ -1284,12 +1288,11 @@ public final class DisplayPipeline {
         if goneOn { for i in waiting where held[i].missingSince != nil { if let k = coverCalls[i] { goneKey[i] = k } } }
         lastGone = GoneLook()
         var goneFirst: Int?
-        /// Whether gone window's cover `i` (call `key`) is still left out: its last call could afford no entry, and since
-        /// then nothing under it has changed and no call has judged an entry inside it.
+        /// Whether gone window's cover `i` (call `key`) is still left out: its last call could afford no entry and completed
+        /// nothing, and since then nothing under it has changed and no call has judged an entry inside it.
         func goneIdleNow(_ i: Int, _ key: CallKey) -> Bool {
             guard let m = goneIdle[key] else { return false }
-            let g = map.toGlobal(key.area).insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel)
-            if held[i].stillSince != m.still || freshMarks.contains(where: { $0.n > m.fresh && g.contains($0.rect) }) {
+            if held[i].stillSince != m.still || m.judgedInside {
                 goneIdle[key] = nil
                 return false
             }
@@ -1322,13 +1325,14 @@ public final class DisplayPipeline {
         if let first = nextSaver, saverReady(first), let j = turns.firstIndex(where: { coverCalls[$0] == first }) {
             movedFirst = turns[j]; turns.insert(turns.remove(at: j), at: 0)
         }
+        // The gone window's cover whose turn it is goes next, taken out of the turns in the same way
+        // (`GONE_WINDOW_COVERS_TAKE_TURNS`): moving it forward skips no other cover.
         if let g = goneFirst, g != movedFirst, let j = turns.firstIndex(of: g) {
             turns.insert(turns.remove(at: j), at: movedFirst == nil ? 0 : 1)
         }
-        let firsts = Set([movedFirst, goneFirst].compactMap { $0 })
         var checked = 0, inTurn = 0
-        // Whether a gone window's cover's call in this look could afford no entry: after one, no other is judged in this look
-        // with less than the cheapest entry (`GONE_WINDOW_COVERS_TAKE_TURNS`).
+        // Whether a gone window's cover's call in this look could afford no entry and completed nothing: after one, no other
+        // is judged in this look with less than the cheapest entry (`GONE_WINDOW_COVERS_TAKE_TURNS`).
         var shortGoneCall = false
         // Covers already judged in this look, on their own or by the call of a cover that holds them (see below).
         var countedInside: Set<Int> = []
@@ -1438,12 +1442,8 @@ public final class DisplayPipeline {
             var budget = judged ? min(bucket.available, Register.DETECTOR_CALL_CAP) : Register.DETECTOR_CALL_CAP
             budget = min(budget, Int(min(Double(Register.DETECTOR_CALL_CAP), max(Double(Self.recheckFloor), (callWallMs - spent) / msPerJudgement))))
             if judged { budget = againBudget(key, normal: budget) }
-            // Only the entries over a cover of this window, and the whole pass (`GROUP_CALLS_JUDGE_ONLY_OVER_COVERS`).
-            let over: [PixelRect]? = groupOnlyOver
-                ? held.indices.filter { held[$0].target == key.target }.compactMap { fulls[$0].flatMap { map.toPixels($0) } }.filter { $0.intersects(key.area) }
-                : nil
             let ctx = JudgeContext(windowID: key.target.contextID, startsCovered: false, display: .trusted, isVideo: false, now: date,
-                                   sliceAnchor: sliceAnchor(key.target, snapshot, map), onlyOver: over)
+                                   sliceAnchor: sliceAnchor(key.target, snapshot, map))
             tStage = clock()
             let v = judger.judgeArea(img, context: ctx, within: key.area, budget: budget, progress: nil)
             let callMs = msSince(tStage)
@@ -1490,10 +1490,10 @@ public final class DisplayPipeline {
             // At least one takes its turn every frame, however long the rest took, so none waits for ever.
             let spent = msSince(tRun)
             guard spent < callWallMs || checked == 0 else { break }
-            if countedInside.contains(turn) { if !firsts.contains(turn) { inTurn += 1 }; continue }
+            if countedInside.contains(turn) { if turn != movedFirst && turn != goneFirst { inTurn += 1 }; continue }
             // A cover for unjudged entries held inside a larger one of the same window is judged by that one's call first,
             // which counts it if it judged a picture exactly there, at its own size; otherwise it is judged on its own next.
-            let candidates = firsts.contains(turn) ? [turn] : (container(turn).map { [$0, turn] } ?? [turn])
+            let candidates = turn == movedFirst || turn == goneFirst ? [turn] : (container(turn).map { [$0, turn] } ?? [turn])
             var turnTaken = false
             for i in candidates where !countedInside.contains(i) {
                 guard msSince(tRun) < callWallMs || checked == 0 else { break }
@@ -1523,17 +1523,17 @@ public final class DisplayPipeline {
                         if Double(need) * msPerJudgement > Register.JUDGING_STALL * 500 {
                             goneServed[callKey] = runSerial; goneTurn = nil
                             lastGone.skipped += 1
-                            if !turnTaken && !firsts.contains(turn) { inTurn += 1; turnTaken = true }
+                            if !turnTaken && turn != movedFirst && turn != goneFirst { inTurn += 1; turnTaken = true }
                             continue
                         }
                         let have = bucket.available + Int(goneReserve)
                         guard have >= max(need, Self.recheckFloor) else { lastGone.skipped += 1; continue }
                         let wall = Int(min(Double(Register.DETECTOR_CALL_CAP), max(Double(Self.recheckFloor), (callWallMs - spent) / msPerJudgement)))
                         budget = max(need, min(have, wall))
-                        lastGone.turnBudget = budget
+                        lastGone.turnBudget = budget; lastGone.turnNeed = need
                     } else if leftOut.contains(callKey) || (shortGoneCall && budget < Self.cheapestEntry) {
                         lastGone.skipped += 1
-                        if !turnTaken && !firsts.contains(turn) { inTurn += 1; turnTaken = true }
+                        if !turnTaken && turn != movedFirst && turn != goneFirst { inTurn += 1; turnTaken = true }
                         continue
                     } else {
                         budget = againBudget(callKey, normal: budget)
@@ -1556,8 +1556,8 @@ public final class DisplayPipeline {
                 checked += 1
                 let short = v.judgements == 0 && v.nextCost > 0
                 lastRechecks.append(RecheckCall(kind: kind, budget: budget, members: 1, reason: why, area: area, entries: v.regions.count,
-                                                spent: v.judgements, short: short))
-                if !firsts.contains(turn) && !turnTaken { inTurn += 1; turnTaken = true }
+                                                spent: v.judgements, short: short, turn: gone && i == goneFirst))
+                if turn != movedFirst && turn != goneFirst && !turnTaken { inTurn += 1; turnTaken = true }
                 if judged && !(gone && i == goneFirst) { afterAgain(callKey, given: budget, v) }
                 noteSecondChecks(v, now: now)
                 if gone && i == goneFirst {
@@ -1579,12 +1579,15 @@ public final class DisplayPipeline {
                 }
                 if gone {
                     lastGone.calls += 1
-                    if short { lastGone.short += 1; shortGoneCall = true }
                     let progress = result == .vote || result == .flagged || held[i].round.count > before.round || held[i].clean != before.clean
+                    if short { lastGone.short += 1 }
+                    // Only a call that could afford no entry and completed nothing leaves its cover out and limits the look's
+                    // other such calls: one given nothing that still completed entries from the cache keeps its cover in.
+                    if short && !progress { shortGoneCall = true }
                     goneNeed[callKey] = short ? v.nextCost : nil
-                    goneIdle[callKey] = short ? (freshCount, held[i].stillSince) : nil
-                    // The turn passes once the call completed an entry, or could afford one. One that could afford none keeps it,
-                    // and waits for what it now knows it needs.
+                    goneIdle[callKey] = short && !progress ? (held[i].stillSince, false) : nil
+                    // The turn passes once the call completed an entry, or could afford one. One that could afford none and
+                    // completed nothing keeps it, and waits for what it now knows it needs.
                     if i == goneFirst && (progress || !short) {
                         goneServed[callKey] = runSerial; goneTurn = nil
                     }
@@ -1616,7 +1619,7 @@ public final class DisplayPipeline {
                 }
             }
         }
-        if !waiting.isEmpty { recheckTurn = (recheckTurn + (firsts.isEmpty ? max(1, checked) : inTurn)) % max(1, waiting.count) }
+        if !waiting.isEmpty { recheckTurn = (recheckTurn + (movedFirst == nil && goneFirst == nil ? max(1, checked) : inTurn)) % max(1, waiting.count) }
 
         // 3c. Second clean checks, as part of the looks at a still screen (`needsAnotherLook`; `VerdictCache.CLEAN_CHECKS`).
         //     On a look where nothing changed, after everything above, the pictures on show still waiting for clean checks
@@ -1683,10 +1686,6 @@ public final class DisplayPipeline {
             if !left { secondChecksUntil = nil }
         }
         saving = saving.filter { savingUsed.contains($0.key) || ($0.key == nextSaver && (coverCalls.contains($0.key) || origins[$0.key] != nil)) }
-        if goneTakeTurns {
-            let oldest = goneIdle.values.map(\.fresh).min() ?? freshCount
-            freshMarks.removeAll { $0.n <= oldest }
-        }
         judged = true
         tStage = clock()
         defer { timing.planMs += msSince(tStage) }
@@ -1777,9 +1776,6 @@ public final class DisplayPipeline {
     var rulesBeforeGoneTurns = false
     /// Whether covers of windows that left the list take turns (`GONE_WINDOW_COVERS_TAKE_TURNS`).
     var goneTakeTurns: Bool { Register.GONE_WINDOW_COVERS_TAKE_TURNS && !rulesBeforeGoneTurns }
-    /// For tests: group calls judge every entry of their area, the rule before `GROUP_CALLS_JUDGE_ONLY_OVER_COVERS`.
-    var rulesBeforeGroupOnlyOver = false
-    var groupOnlyOver: Bool { Register.GROUP_CALLS_JUDGE_ONLY_OVER_COVERS && !rulesBeforeGroupOnlyOver }
     /// Whether held cover `i` may be counted inside a larger call in this look: never one whose content moved in this look.
     func countable(_ i: Int) -> Bool {
         guard scrolledCoversCount else { return held[i].countableInside }

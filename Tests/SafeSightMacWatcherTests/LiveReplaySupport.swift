@@ -142,8 +142,6 @@ final class ReplayJudge: Judging {
         for s in thin ? [] : Detector.slices(A, size: 512, stride: 384, anchor: ctx.sliceAnchor) {
             out.append(entry(s, .slice, cost: 2, samePieces: { Detector.pieces($0) == [$0] }))
         }
-        // As the detector with `JudgeContext.onlyOver`.
-        if let only = ctx.onlyOver { out = out.filter { t in t.pass == .whole || only.contains { $0.intersects(t.rect) } } }
         return out
     }
 

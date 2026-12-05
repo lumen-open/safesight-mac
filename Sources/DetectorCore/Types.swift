@@ -111,14 +111,10 @@ public struct JudgeContext: Sendable {
     public var sliceAnchor: SliceAnchor?
     /// Where the owner is looking (the pointer), in frame pixels: pictures nearest it are judged first.
     public var focus: PixelRect?
-    /// When set (frame pixels), the call judges and reports only its entries that lie over at least one of these
-    /// rectangles, and its whole pass in any case: the same entries, with the same keys, as without it, less those over
-    /// none of them. Nil: every entry.
-    public var onlyOver: [PixelRect]?
     public init(windowID: UInt64, startsCovered: Bool, display: DisplayTrust = .trusted, isVideo: Bool = false, now: Date = Date(),
-                sliceAnchor: SliceAnchor? = nil, focus: PixelRect? = nil, onlyOver: [PixelRect]? = nil) {
+                sliceAnchor: SliceAnchor? = nil, focus: PixelRect? = nil) {
         self.windowID = windowID; self.startsCovered = startsCovered; self.display = display; self.isVideo = isVideo; self.now = now
-        self.sliceAnchor = sliceAnchor; self.focus = focus; self.onlyOver = onlyOver
+        self.sliceAnchor = sliceAnchor; self.focus = focus
     }
 }
 

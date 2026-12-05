@@ -81,8 +81,6 @@ final class RuleJudge: Judging {
         for s in Detector.slices(area, size: 256, stride: 192, anchor: ctx.sliceAnchor) {
             out.append(Task(key: Key(pass: .slice, rect: s, tag: tag(s)), rect: s, cost: 2, borderline: big(s), flag: false))
         }
-        // As the detector with `JudgeContext.onlyOver`.
-        if let only = ctx.onlyOver { out = out.filter { t in t.key.pass == .whole || only.contains { $0.intersects(t.rect) } } }
         return out
     }
 
