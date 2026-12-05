@@ -9,7 +9,10 @@ import Testing
 @testable import DetectorCore
 @testable import SafeSightMacWatcher
 
-@Suite struct ScrolledCoversTests {
+/// These tests pin the rules as shipped (both constants on) against the rules before (the pipeline's test flags). With
+/// either constant set to false the rules before are all there is, and the suite is skipped.
+@Suite(.enabled(if: Register.SCROLLED_COVERS_COUNT_INSIDE && Register.FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY))
+struct ScrolledCoversTests {
     let d = DisplayDescriptor(id: 1, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
     let t = JudgeTarget.window(number: 10, ownerPID: 500)
     /// The cover over content that scrolls, and where its content goes (painted over, so it did not simply move).
@@ -149,6 +152,69 @@ import Testing
         #expect(p.held[i].clean == 0 && p.held[i].movedRun == p.runSerial, "not counted in that look: \(p.heldLines)")
         _ = idle(p, at: 0.6)
         #expect(copyIndex(p).map { p.held[$0].clean } == 1, "counted from the next: \(p.heldLines)")
+    }
+
+    /// A cover that moves with its content is not counted by a larger call in that look either.
+    @Test func aCoverMovedWithItsContentIsNotCountedInThatLook() {
+        let p = DisplayPipeline(display: d, judger: Self.clean(), budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        let snap = Fixtures.oneWindow(d.bounds)
+        let page = UsableCoversTests.texturedPage()
+        _ = p.process(Fixtures.frame(UsableCoversTests.scrolledFrame(page, offset: 200), display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        p.held = [DisplayPipeline.Held(target: t, rel: source, whole: false, kind: .plain, clean: 0, fromOverload: true,
+                                       call: CGRect(x: 0, y: 0, width: 600, height: 300))]
+        _ = p.process(Fixtures.frame(UsableCoversTests.scrolledFrame(page, offset: 180), display: d, scale: 1, dirty: [scrolled], t: 0.1),
+                      snapshot: snap, now: 0.1)
+        guard let i = copyIndex(p) else { Issue.record("the cover did not move with its content: \(p.heldLines)"); return }
+        #expect(p.held[i].clean == 0 && p.held[i].movedRun == p.runSerial, "not counted in that look: \(p.heldLines)")
+        _ = idle(p, at: 0.6)
+        #expect(copyIndex(p).map { p.held[$0].clean } == 1, "counted from the next: \(p.heldLines)")
+    }
+
+    /// A flag found in the look content moved by a call made to judge other covers again (step 3b), over where a cover's
+    /// content went, marks the copy made there too. Here the window's own call finds the place clean and only a group
+    /// call over the whole window (for two covers below the page) flags a picture over the copy, as a borderline picture
+    /// can in one call and not another. The copy is then judged at its own size, and a picture flagged up close stays
+    /// covered. As with the rules before.
+    @Test(arguments: [false, true]) func aGroupCallFlagInTheLookContentMovedMarksTheCopy(before: Bool) {
+        let went = CGRect(x: 100, y: 180, width: 100, height: 40), fl = PixelRect(x: 160, y: 190, w: 20, h: 20)
+        var moveLook = false
+        let zoom = UsableCoversTests.zoomJudge()
+        let judge = VerdictScript { area in
+            guard moveLook else { return zoom.answer(area) }
+            var v = VerdictScript.clean(area)
+            if area == PixelRect(x: 0, y: 0, w: 600, h: 400) {
+                v.regions.append(RegionVerdict(rect: fl, display: .cover, reason: .bothFamilies, pass: .region))
+            }
+            return v
+        }
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        p.rulesBeforeScrollCovers = before
+        let snap = Fixtures.oneWindow(d.bounds)
+        let page = UsableCoversTests.texturedPage()
+        _ = p.process(Fixtures.frame(UsableCoversTests.scrolledFrame(page, offset: 200), display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        let windowCall = CGRect(x: 0, y: 0, width: 600, height: 400)
+        var a = DisplayPipeline.Held(target: t, rel: source, whole: false, kind: .plain, clean: 0, fromOverload: true,
+                                     call: CGRect(x: 0, y: 0, width: 600, height: 300))
+        a.lastGlobal = source
+        // Two covers below the page, far apart, made by a call over the whole window and judged again as a group over it.
+        // They need more rounds than the copy, so the group is never the copy alone (judged then over its own box).
+        var g1 = DisplayPipeline.Held(target: t, rel: CGRect(x: 0, y: 320, width: 40, height: 40), whole: false, kind: .plain, clean: -3,
+                                      fromOverload: true, call: windowCall)
+        g1.lastGlobal = g1.rel
+        var g2 = DisplayPipeline.Held(target: t, rel: CGRect(x: 560, y: 320, width: 40, height: 40), whole: false, kind: .plain, clean: -3,
+                                      fromOverload: true, call: windowCall)
+        g2.lastGlobal = g2.rel
+        p.held = [a, g1, g2]
+        var img = UsableCoversTests.scrolledFrame(page, offset: 120)
+        Fixtures.paint(&img, PixelRect(x: 100, y: 180, w: 20, h: 10), channel: nil, seed: 99)
+        moveLook = true
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [scrolled], t: 0.1), snapshot: snap, now: 0.1)
+        moveLook = false
+        guard let i = p.held.firstIndex(where: { $0.rel == went }) else { Issue.record("no copy: \(p.heldLines)"); return }
+        if !before { #expect(p.held[i].everFlagged, "a picture was flagged over the copy: \(p.heldLines)") }
+        var plan = p.lastPlan
+        for k in 1...10 { plan = idle(p, at: 0.1 + 0.5 * Double(k)) }
+        #expect(plan.covers(went), "flagged up close, it stays covered: \(p.heldLines)")
     }
 
     /// A flag found by the window's call in the look content moved, over where a cover's content went and nowhere its

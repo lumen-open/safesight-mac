@@ -1342,6 +1342,7 @@ public final class DisplayPipeline {
             noteSecondChecks(v, now: now)
             if judged { bucket.spend(v.judgements) }
             share(v, target: key.target, map: map, except: nil, skipping: Set(members))
+            markMovedIfFlagged(v, target: key.target, map: map, skipping: Set(members), snapshot, visible)
             for i in members {
                 countedInside.insert(i)
                 guard let g = fulls[i] else { continue }
@@ -1395,6 +1396,7 @@ public final class DisplayPipeline {
                 noteSecondChecks(v, now: now)
                 if judged { bucket.spend(v.judgements) }
                 share(v, target: held[i].target, map: map, except: i)
+                markMovedIfFlagged(v, target: held[i].target, map: map, skipping: [i], snapshot, visible)
                 if tally(i, v, over: g, map: map, img: img) == .flagged {
                     if held[i].flaggedAt != g || now - (held[i].flaggedWhen ?? now) >= Register.RECHECK_FLAGGED_EVERY { held[i].flaggedWhen = now }
                     held[i].flaggedAt = g
@@ -2053,6 +2055,18 @@ public final class DisplayPipeline {
                 }
                 if ![.overload, .judgedEarlier, .rejudgeDue].contains(e.reason) { held[i].round.insert(EntryKey(pass: e.pass, rect: e.rect)) }
             }
+        }
+    }
+
+    /// `share` knows a cover by where it stood after the last look. For a cover whose content moved in this look
+    /// (`SCROLLED_COVERS_COUNT_INSIDE`) that is the old place, or its source's, so a flag that a call made to judge covers
+    /// again (step 3b) found over where it stands now would pass it by, and from the next look a larger call could count
+    /// it. This marks every such cover of the window the flag lies over, as the window's own call does.
+    func markMovedIfFlagged(_ v: FrameVerdict, target: JudgeTarget, map: CaptureMap, skipping: Set<Int>,
+                            _ snapshot: WindowSnapshot, _ visible: [JudgeTarget: [CGRect]]) {
+        guard scrolledCoversCount else { return }
+        for i in held.indices where !skipping.contains(i) && held[i].target == target && held[i].movedRun == runSerial {
+            if let g = fullRect(held[i], snapshot, visible) { markIfFlagged(i, v, over: g, map: map) }
         }
     }
 
