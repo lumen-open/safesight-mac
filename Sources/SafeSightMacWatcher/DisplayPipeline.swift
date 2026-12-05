@@ -44,20 +44,42 @@ public final class DisplayPipeline {
         /// as `rel`). Judged again by that same call (step 3b), the cover gets the entries that made it, the window's slices
         /// included, so its clean rounds come from the judgements the window's own calls make too. (Calls whose areas
         /// overlap are made as one over their bounding box: every pixel of each cover is still judged by it, with that box's
-        /// entries.) Nil once it was merged with another cover, moved with content, its window changed size, or for any
-        /// other cover: those are judged at their own size.
+        /// entries.) With `SCROLLED_COVERS_COUNT_INSIDE`, a cover that moved with scrolled content, the part of one left
+        /// behind, and a copy made where content went have the area the content moved in (`followMotion`); with the rules
+        /// before, they have none. Nil once it was merged with another cover, its window changed size, or for any other
+        /// cover: those are judged at their own size.
         var call: CGRect? = nil
         /// Made where a cover's content went when it did not simply move with it (`followMotion`): like a cover for entries
         /// left unjudged, it goes into a cover that already holds all of it, or stands on its own, never into the union of
         /// the two (which grew, frame by frame of scrolling, into a cover of the whole window).
         var fromMotion = false
         /// Ever found flagged (by its own call, a call it was shared into, or a flag cover merged into it). Such a cover is
-        /// judged at its own size at every round, never only inside a larger cover's call (`countableInside`).
+        /// judged at its own size at every round, never only inside a larger cover's call (`countableInside`). With the rules
+        /// before `SCROLLED_COVERS_COUNT_INSIDE`, a copy of scrolled content merged into a cover marked it so too.
         var everFlagged = false
+        /// A copy of scrolled content merged into it (`followMotion`): its count started again, as it hides something new.
+        /// Not a flag (`SCROLLED_COVERS_COUNT_INSIDE`; before it, such a merge marked the cover `everFlagged`).
+        var scrolledInto = false
+        /// The look (`runSerial`) in which its content last moved: it moved with scrolled content, was left behind by a
+        /// cover that did, is where such content went, or had a copy of it merged in. It is not counted inside a larger call
+        /// in that look (`SCROLLED_COVERS_COUNT_INSIDE`).
+        var movedRun: Int? = nil
         /// Made only for entries left unjudged and never flagged: a larger cover of the same window that holds all of it
         /// may count it with its own call. A picture can flag only when looked at closely (a call its own size, where the
-        /// whole pass is not shrunk as far): a cover ever flagged needs its own-size call every round.
+        /// whole pass is not shrunk as far): a cover ever flagged needs its own-size call every round. (The rules before
+        /// `SCROLLED_COVERS_COUNT_INSIDE`; see `countableInsideScrolled`.)
         var countableInside: Bool { fromOverload && !everFlagged && !fromMotion }
+        /// With `SCROLLED_COVERS_COUNT_INSIDE` (the founder's decision of 5 December 2026): a plain cover made where scrolled
+        /// content went may be counted inside a larger call too, as a cover for entries left unjudged is, and so may one of
+        /// those that a scrolled copy merged into, unless any picture ever flagged under it (or under a cover merged into
+        /// it). It loses its own close-up check: what it hides is shown on the larger call's clean rounds.
+        var countableInsideScrolled: Bool { !everFlagged && (fromOverload || (fromMotion && kind == .plain)) }
+        /// Made for a flag. `covers(from:)` makes a flag's cover (a region, slice, whole-pass or whole-window cover, or a
+        /// blur, for any reason but `overload`) with `everFlagged` false and neither `fromOverload` nor `fromMotion`: having
+        /// neither mark is how such a cover is told from the others, which is why neither may be counted inside a larger
+        /// call (`countableInside`, `countableInsideScrolled`), and why under `SCROLLED_COVERS_COUNT_INSIDE` a copy of one,
+        /// or a cover merged with one on the same place, is marked `everFlagged`. `ScrolledCoversTests` pins it.
+        var madeForAFlag: Bool { !(fromOverload || fromMotion) }
         /// The entries over it judged clean (freshly, or from the exact-match cache) since its last clean judgement: when
         /// every entry over it is in here, that is one more clean judgement of every pixel it hides, even if the budget
         /// spread the judging over several calls. Emptied by a flag, a change in its area, a move and each vote.
@@ -323,8 +345,12 @@ public final class DisplayPipeline {
     /// screen), or nil when there is none.
     var settleCause: TimeInterval? {
         let still = paceNow - lastNewPixelsAt >= Self.settleStillFor
+        // A cover a scrolled copy merged into does not count, as before `SCROLLED_COVERS_COUNT_INSIDE` (when it was marked
+        // `everFlagged`). With the switch, more covers are marked `everFlagged` than before (a copy of a flag's cover, one
+        // merged with a flag's cover on the same place, one under a flag found in the look its content moved or by a second
+        // check): they do not count either, which only ever slows the budget down.
         let lifting = held.filter { h in
-            !h.everFlagged && (h.fromOverload || h.fromMotion) && paceNow - (h.stillSince ?? paceNow) >= Self.settleStillFor
+            !h.everFlagged && !h.scrolledInto && (h.fromOverload || h.fromMotion) && paceNow - (h.stillSince ?? paceNow) >= Self.settleStillFor
         }
         let work = still && (!dueAgain.isEmpty || pending.contains { r in !faultPending.contains(r) })
         guard !lifting.isEmpty || work else { return nil }
@@ -1196,7 +1222,7 @@ public final class DisplayPipeline {
         let fulls = held.map { fullRect($0, snapshot, visible) }
         /// The largest waiting cover of the same window that holds all of cover `i` and is not judged yet in this look.
         func container(_ i: Int) -> Int? {
-            guard held[i].countableInside, let gi = fulls[i] else { return nil }
+            guard countable(i), let gi = fulls[i] else { return nil }
             return waiting.filter { k in
                 k != i && !countedInside.contains(k) && held[k].target == held[i].target && held[k].flaggedAt == nil
                     && (fulls[k].map { $0.insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel).contains(gi) } ?? false)
@@ -1221,7 +1247,12 @@ public final class DisplayPipeline {
         var ungrouped: [Int: RecheckCall.Reason] = [:]
         let ppx = map.pointsPerPixel
         for i in waiting where !rulesBeforeRunSix {
-            guard held[i].countableInside else { ungrouped[i] = held[i].fromMotion && !held[i].everFlagged ? .moved : .flagged; continue }
+            guard countable(i) else {
+                let h = held[i]
+                let scrolledNow = scrolledCoversCount && h.countableInsideScrolled
+                ungrouped[i] = scrolledNow || (h.fromMotion && !h.everFlagged) ? .moved : .flagged
+                continue
+            }
             guard let c = held[i].call, let g = fulls[i] else { ungrouped[i] = .noCall; continue }
             guard present(held[i].target, snapshot) else { ungrouped[i] = .missing; continue }
             let o = origin(of: held[i].target, snapshot)
@@ -1311,6 +1342,7 @@ public final class DisplayPipeline {
             noteSecondChecks(v, now: now)
             if judged { bucket.spend(v.judgements) }
             share(v, target: key.target, map: map, except: nil, skipping: Set(members))
+            markMovedIfFlagged(v, target: key.target, map: map, skipping: Set(members), snapshot, visible)
             for i in members {
                 countedInside.insert(i)
                 guard let g = fulls[i] else { continue }
@@ -1364,6 +1396,7 @@ public final class DisplayPipeline {
                 noteSecondChecks(v, now: now)
                 if judged { bucket.spend(v.judgements) }
                 share(v, target: held[i].target, map: map, except: i)
+                markMovedIfFlagged(v, target: held[i].target, map: map, skipping: [i], snapshot, visible)
                 if tally(i, v, over: g, map: map, img: img) == .flagged {
                     if held[i].flaggedAt != g || now - (held[i].flaggedWhen ?? now) >= Register.RECHECK_FLAGGED_EVERY { held[i].flaggedWhen = now }
                     held[i].flaggedAt = g
@@ -1385,7 +1418,7 @@ public final class DisplayPipeline {
                             && abs(r.maxX - gj.maxX) <= map.pointsPerPixel && abs(r.maxY - gj.maxY) <= map.pointsPerPixel
                     }
                 }
-                for j in waiting where j != i && !countedInside.contains(j) && held[j].target == held[i].target && held[j].countableInside {
+                for j in waiting where j != i && !countedInside.contains(j) && held[j].target == held[i].target && countable(j) {
                     guard let gj = fullRect(held[j], snapshot, visible), slack.contains(gj), judgedAtItsOwnSize(gj) else { continue }
                     if tally(j, v, over: gj, map: map, img: img) == .flagged {
                         if held[j].flaggedAt != gj || now - (held[j].flaggedWhen ?? now) >= Register.RECHECK_FLAGGED_EVERY { held[j].flaggedWhen = now }
@@ -1450,6 +1483,14 @@ public final class DisplayPipeline {
                 if v.hot && !wasHot { pending += p.visible }
                 newCovers += covers(from: v, target: p.target, origin: origin(of: p.target, snapshot), img: img, map: map,
                                 callArea: map.toGlobal(area), visibleBox: visBox)
+                // With `SCROLLED_COVERS_COUNT_INSIDE`: a flag here also marks every cover it lies over as once flagged, and
+                // starts its count again, as a flag in any other call does (`share`, `tally`), so that no such cover is then
+                // counted inside a larger call. (With the rules before, only the cover the flag's own cover merges into is.)
+                if scrolledCoversCount {
+                    for i in held.indices where held[i].target == p.target {
+                        if let g = fullRect(held[i], snapshot, visible) { markIfFlagged(i, v, over: g, map: map) }
+                    }
+                }
             }
             secondChecksDue = left
             if !left { secondChecksUntil = nil }
@@ -1530,6 +1571,21 @@ public final class DisplayPipeline {
     /// The rules of the seventh live run (`LiveReplayRunSevenTests`). True turns off judging a group of covers that stand
     /// in a small corner of its call's area over their own box (`groupShrinksBelow`, step 3b).
     var rulesBeforeRunSeven = false
+    /// Tests only: the rules before `SCROLLED_COVERS_COUNT_INSIDE` (true: a cover made where scrolled content went, or
+    /// one a copy of it merged into, is judged at its own size every round, as one ever flagged).
+    var rulesBeforeScrollCovers = false
+    /// Whether covers of scrolled content may be counted inside a larger call (`SCROLLED_COVERS_COUNT_INSIDE`).
+    var scrolledCoversCount: Bool { Register.SCROLLED_COVERS_COUNT_INSIDE && !rulesBeforeScrollCovers }
+    /// Tests only: the rule before `FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY` (true: a window's call that holds all of a cover
+    /// ever flagged counts a clean round for it).
+    var rulesBeforeFlaggedOwnSize = false
+    /// Whether a cover ever flagged has its clean rounds only from calls of its own size (`FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY`).
+    var flaggedRoundsOwnSizeOnly: Bool { Register.FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY && !rulesBeforeFlaggedOwnSize }
+    /// Whether held cover `i` may be counted inside a larger call in this look: never one whose content moved in this look.
+    func countable(_ i: Int) -> Bool {
+        guard scrolledCoversCount else { return held[i].countableInside }
+        return held[i].countableInsideScrolled && held[i].movedRun != runSerial
+    }
 
     /// Where the window list changed between two looks (global points): the old and new bounds of every window that opened,
     /// closed, moved, changed size, layer or opacity, and of every window whose place front to back among the windows in
@@ -1799,6 +1855,9 @@ public final class DisplayPipeline {
             // and a margin; at least one step, at most 2 s of motion.
             let ahead = frameInterval > 0 ? min(2, (max(runEstimateMs, 250) + 50) / 1000) / frameInterval : 1
             let reach = (dx: step.dx * max(1, CGFloat(ahead)), dy: step.dy * max(1, CGFloat(ahead)))
+            // With `SCROLLED_COVERS_COUNT_INSIDE`: the covers of moved content are judged again by a call over where the
+            // content moved (as the window's call over it judged it), so they can be grouped (step 3b).
+            let motionCall: CGRect? = scrolledCoversCount ? map.toGlobal(area).offsetBy(dx: -o.x, dy: -o.y) : nil
             for i in held.indices where held[i].target == p.target && !held[i].whole {
                 let g = held[i].rel.offsetBy(dx: o.x, dy: o.y)
                 guard let px = map.toPixels(g), px.intersects(area) else { continue }
@@ -1811,10 +1870,13 @@ public final class DisplayPipeline {
                    MotionFinder.matches(old: prev, new: img, r: dest, t: t) {
                     // The part that moved goes with its content; each part that did not stays, as a cover of its own.
                     for rest in [g].subtracting(inside) where rest.width >= 0.5 && rest.height >= 0.5 {
-                        var c = held[i]; c.rel = rest.offsetBy(dx: -o.x, dy: -o.y); c.clean = 0; c.round = []; c.call = nil; c.stillSince = nil; split.append(c)
+                        var c = held[i]; c.rel = rest.offsetBy(dx: -o.x, dy: -o.y); c.clean = 0; c.round = []; c.call = motionCall; c.stillSince = nil
+                        if motionCall != nil { c.movedRun = runSerial }
+                        split.append(c)
                     }
                     held[i].rel = movedInside
-                    held[i].call = nil
+                    held[i].call = motionCall
+                    if motionCall != nil { held[i].movedRun = runSerial }
                 } else {
                     // The content did not simply move: its new place is covered too (at most one copy per cover per frame,
                     // merged with what it overlaps, starting with no clean judgements). Only where this frame's pixels
@@ -1828,6 +1890,11 @@ public final class DisplayPipeline {
                     }
                     for r in [dest.intersection(areaG)] + outside where !r.isNull && r.width >= 0.5 && r.height >= 0.5 {
                         var c = held[i]; c.rel = r.offsetBy(dx: -o.x, dy: -o.y); c.clean = 0; c.round = []; c.fromOverload = false; c.fromMotion = true; c.stillSince = nil
+                        if let mc = motionCall {
+                            // A copy of a flag's cover (made neither for unjudged entries nor where content went) is a flag's.
+                            if held[i].madeForAFlag { c.everFlagged = true }
+                            c.call = mc; c.movedRun = runSerial
+                        }
                         copies.append(c)
                     }
                 }
@@ -1945,8 +2012,25 @@ public final class DisplayPipeline {
         let slack = judgedArea.insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel)
         // Covers not all on show as this target's are counted by their own judge call (step 3b). One counted here is not
         // judged on its own in the same run: at most one clean judgement per cover per frame.
-        for i in held.indices where held[i].target == t && shownWhole(held[i], snapshot, visible) && !talliedThisRun.contains(i) {
-            guard let g = fullRect(held[i], snapshot, visible), slack.contains(g) else { continue }
+        for i in held.indices where held[i].target == t && !talliedThisRun.contains(i) {
+            guard let g = fullRect(held[i], snapshot, visible) else { continue }
+            let inside = shownWhole(held[i], snapshot, visible) && slack.contains(g)
+            // A cover whose content moved in this look (`SCROLLED_COVERS_COUNT_INSIDE`): a flag of this call anywhere over
+            // where it stands now marks it and starts its count again, as a tally would (where it stood, or its source stood,
+            // is all `share` knows of it in this look). A larger call does not count it in this look: it is counted from the
+            // next. Nor is it judged again on its own in this look (step 3b), as on main, where this call counted it.
+            if scrolledCoversCount && held[i].movedRun == runSerial {
+                if !inside { markIfFlagged(i, v, over: g, map: map); continue }
+                if g.width * g.height < judgedArea.width * judgedArea.height {
+                    markIfFlagged(i, v, over: g, map: map); talliedThisRun.insert(i); continue
+                }
+            }
+            guard inside else { continue }
+            // A cover ever flagged (`FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY`): a call larger than it only looks for a flag over
+            // it. It is left to be judged at its own size (step 3b), which alone counts its rounds.
+            if flaggedRoundsOwnSizeOnly && held[i].everFlagged && g.width * g.height < judgedArea.width * judgedArea.height {
+                markIfFlagged(i, v, over: g, map: map); continue
+            }
             _ = tally(i, v, over: g, map: map, img: img)
             talliedThisRun.insert(i)
         }
@@ -1974,17 +2058,36 @@ public final class DisplayPipeline {
         }
     }
 
+    /// `share` knows a cover by where it stood after the last look. For a cover whose content moved in this look
+    /// (`SCROLLED_COVERS_COUNT_INSIDE`) that is the old place, or its source's, so a flag that a call made to judge covers
+    /// again (step 3b) found over where it stands now would pass it by, and from the next look a larger call could count
+    /// it. This marks every such cover of the window the flag lies over, as the window's own call does.
+    func markMovedIfFlagged(_ v: FrameVerdict, target: JudgeTarget, map: CaptureMap, skipping: Set<Int>,
+                            _ snapshot: WindowSnapshot, _ visible: [JudgeTarget: [CGRect]]) {
+        guard scrolledCoversCount else { return }
+        for i in held.indices where !skipping.contains(i) && held[i].target == target && held[i].movedRun == runSerial {
+            if let g = fullRect(held[i], snapshot, visible) { markIfFlagged(i, v, over: g, map: map) }
+        }
+    }
+
+    /// The flag half of `tally`: when the call flagged anything over held cover `i` (standing at `g`), or the whole window,
+    /// the cover is marked as once flagged and its count starts again. Returns whether it was.
+    @discardableResult
+    func markIfFlagged(_ i: Int, _ v: FrameVerdict, over g: CGRect, map: CaptureMap) -> Bool {
+        guard v.coverWindow || v.regions.contains(where: { $0.display != .clear && $0.reason != .overload && map.toGlobal($0.rect).intersects(g) })
+        else { return false }
+        held[i].clean = 0; held[i].round = []; held[i].everFlagged = true
+        return true
+    }
+
     /// One judge call that included all of held cover `i` (standing at `g`). Any flag over it starts its count again.
     /// Otherwise every entry over it judged clean in this call (freshly, or from the exact-match cache) joins its round;
     /// entries left unjudged, or shown as judged earlier, do not. When every entry over it now is in its round, that is one
     /// clean judgement of every pixel it hides (SD-230): its count goes up and a new round starts. With budget enough for
     /// all of them in one call, this is exactly one clean judgement per call, as before.
     func tally(_ i: Int, _ v: FrameVerdict, over g: CGRect, map: CaptureMap, img: RGBAImage) -> Tally {
+        if markIfFlagged(i, v, over: g, map: map) { return .flagged }
         let over = v.regions.filter { map.toGlobal($0.rect).intersects(g) }
-        if v.coverWindow || over.contains(where: { $0.display != .clear && $0.reason != .overload }) {
-            held[i].clean = 0; held[i].round = []; held[i].everFlagged = true
-            return .flagged
-        }
         guard !over.isEmpty else { return .none }
         for e in over where ![.overload, .judgedEarlier, .rejudgeDue].contains(e.reason) { held[i].round.insert(EntryKey(pass: e.pass, rect: e.rect)) }
         guard over.allSatisfy({ held[i].round.contains(EntryKey(pass: $0.pass, rect: $0.rect)) }),
@@ -2061,6 +2164,10 @@ public final class DisplayPipeline {
                             w: h.whole ? 0 : h.rel.width, h: h.whole ? 0 : h.rel.height)
             guard let j = first[key] else { first[key] = i; continue }
             var k = held[j]
+            // A flag's cover (made neither for unjudged entries nor where content went) makes the one left a flag's too.
+            if scrolledCoversCount && (k.madeForAFlag || h.madeForAFlag) { k.everFlagged = true }
+            k.scrolledInto = k.scrolledInto || h.scrolledInto
+            if let m = h.movedRun { k.movedRun = max(k.movedRun ?? m, m) }
             k.round = k.clean == h.clean ? k.round.intersection(h.round) : (k.clean < h.clean ? k.round : h.round)
             k.clean = min(k.clean, h.clean)
             k.kind = k.kind.stronger(h.kind)
@@ -2086,7 +2193,10 @@ public final class DisplayPipeline {
                 held[i].kind = held[i].kind.stronger(n.kind)
                 held[i].everFlagged = held[i].everFlagged || n.everFlagged
                 // A copy of a cover whose content went here hides something new: the count starts again.
-                if n.fromMotion { held[i].clean = 0; held[i].round = []; held[i].everFlagged = true }
+                if n.fromMotion {
+                    held[i].clean = 0; held[i].round = []
+                    if scrolledCoversCount { held[i].scrolledInto = true; held[i].movedRun = runSerial } else { held[i].everFlagged = true }
+                }
             } else {
                 held.append(n)
             }
