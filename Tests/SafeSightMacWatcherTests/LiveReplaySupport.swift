@@ -200,7 +200,7 @@ final class ReplayJudge: Judging {
     var window = Use(), own = Use(), second = Use()
     var trace = false
 
-    func run(_ all: [Task], budget: Int, only: ((Task) -> Bool)? = nil) -> FrameVerdict {
+    func run(_ all: [Task], budget: Int, only: ((Task) -> Bool)? = nil, firstOver: [PixelRect]? = nil) -> FrameVerdict {
         serial += 1; calls += 1
         var left = min(budget, Register.DETECTOR_CALL_CAP), spent = 0, nextCost = 0, overloaded = 0
         var fresh: [Task] = [], again: [Task] = [], firstOf: Set<Key> = []
@@ -222,6 +222,13 @@ final class ReplayJudge: Judging {
         let wholeKey = all.first { $0.pass == .whole }?.key
         if let w = fresh.firstIndex(where: { $0.key == wholeKey }), w > 1 { fresh.insert(fresh.remove(at: w), at: 1) }
         again.sort { seen[$0.key]!.serial < seen[$1.key]!.serial }
+        // As the detector with `JudgeContext.firstOver`: entries over the covers first (and those due to be judged again).
+        if let over = firstOver {
+            func isOver(_ t: Task) -> Bool { over.contains { $0.intersects(t.rect) } }
+            func due(_ t: Task) -> Bool { seen[t.key].map { now - $0.at >= 30 } ?? false }
+            fresh = fresh.filter(isOver) + fresh.filter { !isOver($0) }
+            again = again.filter { isOver($0) || due($0) } + again.filter { !isOver($0) && !due($0) }
+        }
         var judged: [Key: Bool] = [:]
         for t in fresh + again {
             if t.cost > left { if nextCost == 0 { nextCost = t.cost }; continue }
@@ -274,7 +281,7 @@ final class ReplayJudge: Judging {
     func judgeAreaTimed(_ frame: RGBAImage, context: JudgeContext, within area: PixelRect, budget: Int) -> FrameVerdict {
         let all = tasks(area, context)
         callCost(area)
-        var v = run(all, budget: budget)
+        var v = run(all, budget: budget, firstOver: context.firstOver)
         v.overheadMs = lastOverheadMs
         // A cover judged on its own (step 3b) is the only call made without the window's slice anchor.
         if context.sliceAnchor == nil { own.calls += 1; own.judgements += v.judgements; if budget < 2 { own.starved += 1 } }

@@ -68,6 +68,28 @@ public enum Register {
     /// but never counts a round for it. A tightening found in review on 5 December 2026: before it, a window's call that
     /// held all of such a cover counted a round for it. False: the rule before.
     public static let FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY = true
+    /// Step 3b's calls take turns by kind: in a look with both, the group calls go first in one look and the calls of a
+    /// single cover in the next (the call saving up that can be served now goes first whatever its kind). Before it, the
+    /// group calls always went first and took what the look's time and the bucket allowed, and a single cover behind a
+    /// group that could not lift was given 0 or 1 judgement at most looks (twelfth live run). The same calls and rounds;
+    /// only their order. Off: measured on, single covers behind such a group lift sooner (7.0 s against 11.0 s), but new
+    /// pictures appearing while session 2 settles were covered later (median 0.37 s against 0.21 s, 14 of 80 past
+    /// `TIME_TO_COVER` against 5), and the replays of session 2 and of the launch with Notification Center leaving, and
+    /// the busy page, got under half covered later (docs/STEP-1-STATUS.md). False: the rule before.
+    public static let RECHECK_CALLS_TAKE_FAIR_TURNS = false
+    /// Within a call of step 3b over a group of covers, the entries over its covers are judged before the others (entries
+    /// judged earlier and due to be judged again, `DetectorConfig.rejudgeAfter`, keep their place). Every entry is still
+    /// judged when the budget allows. Off: in a call too short for every entry, a hit beside a cover judged in a later
+    /// call than the entries under it no longer makes the window hot in the call that counts the cover's round (see
+    /// docs/STEP-1-STATUS.md). False: the rule before.
+    public static let RECHECK_JUDGES_OVER_COVERS_FIRST = false
+    /// Step 3b judges covers again only with what the bucket holds above half its depth (as the background second checks
+    /// do, step 3c), so that what new pixels need when they come is there (the call first in line for a saving is served
+    /// as before). The bucket's rate is unchanged, and every cover still needs its four clean rounds. Off: measured on, a
+    /// strip of new content covered 3.7% of the display in its first minute against its own 1%, at 0.36 of a core against
+    /// 0.24, and new pictures appearing while session 2 settles were covered later (10 of 80 past `TIME_TO_COVER` against
+    /// 5) (docs/STEP-1-STATUS.md). False: the rule before (step 3b takes what the bucket holds).
+    public static let RECHECK_KEEPS_A_RESERVE_FOR_NEW_PIXELS = false
     /// How long the models may take to warm up when the detector loads (`Detector.warmUp`), every display covered whole
     /// meanwhile. Past it, the detector counts as failed: the displays stay covered whole and the repair card offers to
     /// try again. Not in the register; a working value, well above the measured warm-up (spec/detector-contract.md).

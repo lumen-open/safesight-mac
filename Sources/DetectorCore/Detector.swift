@@ -384,7 +384,17 @@ public final class Detector {
             fresh.insert(whole, at: 1)
         }
         var nextCost = 0
-        for i in fresh + again.sorted(by: { $0.1 < $1.1 }).map(\.0) {
+        var order = fresh + again.sorted(by: { $0.1 < $1.1 }).map(\.0)
+        // Entries over the covers a call judges again first (`JudgeContext.firstOver`), the rest after them, each group in
+        // the order above; an entry judged earlier and due to be judged again keeps its place among those over the covers.
+        if let over = ctx.firstOver, !secondChecksOnly {
+            func isOver(_ i: Int) -> Bool { over.contains { $0.intersects(tasks[i].rect) } }
+            func due(_ i: Int) -> Bool { seenClear.get(tasks[i].key).map { ctx.now.timeIntervalSince($0.at) >= config.rejudgeAfter } ?? false }
+            let againOrder = again.sorted(by: { $0.1 < $1.1 }).map(\.0)
+            order = fresh.filter(isOver) + fresh.filter { !isOver($0) }
+                + againOrder.filter { isOver($0) || due($0) } + againOrder.filter { !isOver($0) && !due($0) }
+        }
+        for i in order {
             let cost = tasks[i].pieces.count * (models.models.count + (tasks[i].rect.shortSide < config.containBelow ? models.students.count : 0))
             if cost > budget { if nextCost == 0 { nextCost = cost }; continue }
             budget -= cost
