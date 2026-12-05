@@ -66,6 +66,16 @@ public final class Detector {
     public private(set) var timings = JudgeTimings()
     public func resetTimings() { timings = JudgeTimings() }
     var rng = SystemRandomNumberGenerator()
+    /// The founder's decision, off until he makes it: entries of one call over exactly the same rectangle, cut into the same
+    /// pieces (a cover judged at its own size: the picture and the whole pass over it), share one key and one outcome. On,
+    /// such a cover needs one clean judgement a round where it needed two, each with its own jitter; and as the whole pass
+    /// then carries the picture's key from call to call, a cover's own calls can reach its rounds from judgements made in
+    /// other calls. Off (the default), every entry keeps its own key, as before.
+    public var sharesIdenticalEntries = false
+    /// Whether two entries are one model input: the same rectangle, cut into the same pieces (`sharesIdenticalEntries`).
+    static func sameInput(_ a: PixelRect, _ aPieces: [PixelRect], _ b: PixelRect, _ bPieces: [PixelRect]) -> Bool {
+        a == b && aPieces == bPieces
+    }
     #if KESTREL_LAB
     public var standIn: StandInDetector?
     /// LAB ONLY (absent from release builds): changes the per-call cap, so the lab bench can judge a whole page in one
@@ -316,9 +326,18 @@ public final class Detector {
         // is still judged, never stretched beyond 2:1.
         let thin = A.shortSide < Self.thinBelow && max(A.w, A.h) > 2 * A.shortSide
         let W = thin ? Self.grown(A, to: Self.thinBelow, width: frame.width, height: frame.height) : A
-        tasks.append(Task(rect: W, pieces: Self.pieces(W), pass: .whole, gridMember: false, key: VerdictCache.key(frame, W, pass: "whole", version: v, memo: frameKeys)))
+        // With `sharesIdenticalEntries` (off unless the founder decides): an entry over exactly the rectangle of an earlier
+        // entry of this call, cut into the same pieces, is the same model input whatever its pass, so it takes that entry's
+        // key and shares its outcome (judged once per call, and remembered once). The first entry with a rectangle keeps its
+        // own key, so a picture keeps the rule a blur can apply under (`blurCanApply`, `settledForBlur`), the stricter one.
+        // Off, every entry has its own key, as before.
+        func sharedKey(_ r: PixelRect, _ pieces: [PixelRect], pass: String) -> ExactKey {
+            if sharesIdenticalEntries, let t = tasks.first(where: { Self.sameInput($0.rect, $0.pieces, r, pieces) }) { return t.key }
+            return VerdictCache.key(frame, r, pass: pass, version: v, memo: frameKeys)
+        }
+        tasks.append(Task(rect: W, pieces: Self.pieces(W), pass: .whole, gridMember: false, key: sharedKey(W, Self.pieces(W), pass: "whole")))
         for s in thin ? [] : Self.slices(A, size: config.sliceSize, stride: config.sliceStride, anchor: ctx.sliceAnchor) {
-            tasks.append(Task(rect: s, pieces: [s], pass: .slice, gridMember: false, key: VerdictCache.key(frame, s, pass: "slice", version: v, memo: frameKeys)))
+            tasks.append(Task(rect: s, pieces: [s], pass: .slice, gridMember: false, key: sharedKey(s, [s], pass: "slice")))
         }
 
         // Where a blur can apply to a picture region in this call: a small picture in a covered-start context
@@ -358,8 +377,9 @@ public final class Detector {
         }
         // The whole pass, never judged, comes right after the first picture (the one nearest the pointer, or the smallest):
         // it costs little, and left unjudged it covers the whole call area plainly, where an unjudged picture is only
-        // blurred where it is.
-        if let w = fresh.firstIndex(where: { tasks[$0].pass == .whole }), w > 1 {
+        // blurred where it is. Shared (`sharesIdenticalEntries`), the entry that carries its key is the one moved.
+        let wholeKey = tasks.first { $0.pass == .whole }?.key
+        if let w = fresh.firstIndex(where: { tasks[$0].key == wholeKey }), w > 1 {
             let whole = fresh.remove(at: w)
             fresh.insert(whole, at: 1)
         }

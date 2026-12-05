@@ -379,6 +379,36 @@ enum VMSixTrace {
         #expect(mean <= 0.04, "with the Dock busy: \(mean) on average")
     }
 
+    /// With the founder's switch on (`Detector.sharesIdenticalEntries`), the strip of new content started at eight times
+    /// after the desktop settles (3 to 7 s), as most outcomes depend on when its calls fall against the budget coming in.
+    /// At two starts of the eight, one cover's call over the picture beside the strip is a judgement short of that
+    /// picture's entries (sharing spent a little less earlier, and the budget comes in with time); the picture stays
+    /// covered, its cover joins the strip's, and the strip's calls reach over both. Measured (first minute, later,
+    /// judging): the median start covers its own 1%, then 3.7%, at 0.26 of a core; those two cover 2.4% and 3.7% in the
+    /// first minute at 0.32 and 0.40 of a core; at worst 11.5% later. Off: 1%, then 6.3%, at 0.24, and at every start 1%
+    /// in the first minute. The median start is held to the bounds above; every start to 4%, 12% and half a core.
+    /// Optimised builds only.
+    @Test(.enabled(if: !Self.unoptimised, "run with -c release")) func theStripAtEightStartTimesWithSharingOn() {
+        let own = Double(Self.strip.w * Self.strip.h) / Double(VMSixScreen.width * VMSixScreen.height)
+        var most: [Double] = [], later: [Double] = [], cpu: [Double] = []
+        for d in [3.0, 4.0, 5.0, 5.1, 5.25, 5.5, 6.0, 7.0] {
+            let (r, s) = Self.settledDesktop()
+            r.sharesIdenticalEntries = true
+            let t0 = s + d
+            r.run(until: t0 + 140, changes: Self.stripFrames(from: t0, states: nil))
+            most.append(r.records.filter { $0.t >= t0 && $0.t < t0 + 60 }.map(\.earlyShare).max() ?? 1)
+            later.append(r.records.filter { $0.t >= t0 }.map(\.earlyShare).max() ?? 1)
+            cpu.append(r.judgingCPU(t0 + 5, t0 + 140))
+        }
+        // The upper median of eight: the fifth smallest.
+        func median(_ v: [Double]) -> Double { v.sorted()[v.count / 2] }
+        #expect(median(most) <= 1.5 * own, "first minute: \(most)")
+        #expect(median(later) <= 0.09, "later: \(later)")
+        #expect(median(cpu) <= 0.3, "judging: \(cpu)")
+        #expect(most.allSatisfy { $0 <= 0.04 } && later.allSatisfy { $0 <= 0.12 } && cpu.allSatisfy { $0 <= 0.5 },
+                "every start: \(most), \(later), \(cpu)")
+    }
+
     /// An unchanging screen judged before: nothing covered, and nothing judged (as before the fixes).
     @Test(arguments: [false, true]) func anUnchangingJudgedScreenCostsNothingAndShowsEverything(before: Bool) {
         let (r, s) = Self.settledDesktop(before: before)

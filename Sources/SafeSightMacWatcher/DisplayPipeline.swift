@@ -181,6 +181,27 @@ public final class DisplayPipeline {
     static let saverShare = 0.25
     /// Held covers (by index) already judged in this run by their window's own call.
     var talliedThisRun: Set<Int> = []
+    /// One call step 3b made in the last look: counts only, for the lab event log and the tests.
+    public struct RecheckCall: Sendable, Equatable {
+        public enum Kind: String, Sendable { case group, own, container }
+        /// Why a cover was judged by a call of its own rather than with other covers.
+        public enum Reason: String, Sendable {
+            /// Made for a flag or ever found flagged, or made where moved content went: judged at its own size by a call of its
+            /// own, every round.
+            case flagged, moved
+            /// Made by no call that can be made again (merged, moved with content, or a window that changed size).
+            case noCall
+            /// Not wholly inside its call's area where it stands now, not all on show as its window's, or its window gone.
+            case outsideCall, notShownWhole, missing
+            /// Its call's area is not on this frame.
+            case noArea
+        }
+        public var kind: Kind
+        public var budget: Int
+        public var members: Int
+        public var reason: Reason? = nil
+    }
+    public private(set) var lastRechecks: [RecheckCall] = []
     /// Pictures clearly clean so far are waiting for their remaining clean checks (`VerdictCache.CLEAN_CHECKS`, three), which
     /// the looks at a still screen give them in the background (step 3c), one a look, until they have them all or until
     /// `secondChecksUntil` at the latest. A picture that was ever borderline is marked (`CLEAN_STICKY`) and never waits.
@@ -525,6 +546,7 @@ public final class DisplayPipeline {
         }
         runSerial += 1
         talliedThisRun = []
+        lastRechecks = []
         paceBudget(now)
         // Only still time counts towards the second checks' bound: a frame with new pixels starts it again.
         if !idle { secondChecksUntil = nil; lastNewPixelsAt = now }
@@ -1194,13 +1216,20 @@ public final class DisplayPipeline {
         // changes, leaves covers from several calls over nearly the same area, and each such call judged the same pictures
         // again. Every cover is still judged by a call over all of it (as a cover inside a call over a window's changed
         // area is counted by that call).
+        // Every other cover is judged by a call of its own (below); `ungrouped` keeps why, for the lab event log.
         var groups: [(target: JudgeTarget, area: CGRect, members: [Int])] = []
-        for i in waiting where held[i].countableInside && !rulesBeforeRunSix {
-            guard let c = held[i].call, let g = fulls[i], present(held[i].target, snapshot), shownWhole(held[i], snapshot, visible) else { continue }
+        var ungrouped: [Int: RecheckCall.Reason] = [:]
+        let ppx = map.pointsPerPixel
+        for i in waiting where !rulesBeforeRunSix {
+            guard held[i].countableInside else { ungrouped[i] = held[i].fromMotion && !held[i].everFlagged ? .moved : .flagged; continue }
+            guard let c = held[i].call, let g = fulls[i] else { ungrouped[i] = .noCall; continue }
+            guard present(held[i].target, snapshot) else { ungrouped[i] = .missing; continue }
             let o = origin(of: held[i].target, snapshot)
             let callG = c.offsetBy(dx: o.x, dy: o.y).intersection(d)
-            guard callG.hasArea, callG.insetBy(dx: -map.pointsPerPixel, dy: -map.pointsPerPixel).contains(g) else { continue }
+            guard callG.hasArea && callG.insetBy(dx: -ppx, dy: -ppx).contains(g) else { ungrouped[i] = .outsideCall; continue }
+            guard shownWhole(held[i], snapshot, visible) else { ungrouped[i] = .notShownWhole; continue }
             var area = callG, members = [i]
+            // Calls of the same window are one when their areas overlap.
             while let k = groups.firstIndex(where: { $0.target == held[i].target && $0.area.intersection(area).hasArea }) {
                 area = area.union(groups[k].area); members += groups[k].members
                 groups.remove(at: k)
@@ -1224,7 +1253,11 @@ public final class DisplayPipeline {
             }
         }
         var origins: [CallKey: [Int]] = [:]
-        for grp in groups { if let px = map.toPixels(grp.area) { origins[CallKey(target: grp.target, area: px), default: []] += grp.members } }
+        for grp in groups {
+            if let px = map.toPixels(grp.area) {
+                origins[CallKey(target: grp.target, area: px), default: []] += grp.members
+            } else { for m in grp.members { ungrouped[m] = .noArea } }
+        }
         // A group's area shrinks when every cover of one of its calls has lifted: what it saved up for, and its place in
         // line, go with it to its new area (the call is still the same window's, over what is left of it), so a dear entry
         // is not sent to the back of the line each time covers lift.
@@ -1271,6 +1304,7 @@ public final class DisplayPipeline {
             timing.calls += 1; timing.judgements += v.judgements; timing.overloaded += v.overloaded
             timing.rechecks += 1
             checked += 1
+            lastRechecks.append(RecheckCall(kind: .group, budget: budget, members: members.count))
             // Served only when it could judge something: one given nothing keeps its place at the front.
             if budget > 0 { originServed[key] = runSerial }
             if judged { afterAgain(key, given: budget, v) }
@@ -1313,6 +1347,8 @@ public final class DisplayPipeline {
                 budget = min(budget, Int(min(Double(Register.DETECTOR_CALL_CAP), max(Double(Self.recheckFloor), (callWallMs - spent) / msPerJudgement))))
                 let callKey = CallKey(target: held[i].target, area: area)
                 if judged { budget = againBudget(callKey, normal: budget) }
+                let kind: RecheckCall.Kind = i == turn ? .own : .container
+                let why = ungrouped[i]
                 let ctx = JudgeContext(windowID: held[i].target.contextID, startsCovered: false, display: .trusted, isVideo: false, now: date)
                 tStage = clock()
                 let v = judger.judgeArea(img, context: ctx, within: area, budget: budget, progress: nil)
@@ -1322,6 +1358,7 @@ public final class DisplayPipeline {
                 timing.calls += 1; timing.judgements += v.judgements; timing.overloaded += v.overloaded
                 timing.rechecks += 1
                 checked += 1
+                lastRechecks.append(RecheckCall(kind: kind, budget: budget, members: 1, reason: why))
                 if turn != movedFirst && !turnTaken { inTurn += 1; turnTaken = true }
                 if judged { afterAgain(callKey, given: budget, v) }
                 noteSecondChecks(v, now: now)

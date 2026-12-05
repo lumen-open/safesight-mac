@@ -42,10 +42,12 @@ final class ReplayJudge: Judging {
     var hashMsPer10kPixels = 0.19
     var finderMsPer10kPixels = 0.75
     var clockNs: UInt64 = 1_000_000_000
-    /// What the small-picture models add per piece whose short side is under `containBelow` (64 pixels): live, every call's
-    /// judgements were even and a piece under 64 pixels cost 4 (two family models and two students).
-    var studentCost = 0
-    func cost(_ r: PixelRect, pieces: Int) -> Int { pieces * (2 + (r.shortSide < 64 ? studentCost : 0)) }
+    /// A piece costs 2 judgements (the two family models), small or not: the app's model bundle has no small-picture models
+    /// (students). The seventh run's replay charged 4 for small pieces, reading the live calls' even counts as students.
+    func cost(_ r: PixelRect, pieces: Int) -> Int { pieces * 2 }
+    /// As `Detector.sharesIdenticalEntries` (off, as in the app): entries over the same rectangle, in the same pieces, share
+    /// one key and outcome (a whole pass over exactly a picture).
+    var sharesIdenticalEntries = false
 
     init(width: Int, height: Int, pictures: [Picture]) {
         self.width = width; self.height = height
@@ -60,6 +62,7 @@ final class ReplayJudge: Judging {
         serialChange += 1
         let s = state ?? (UInt64(1) << 40 | serialChange)
         guard let c = r.clamped(width: width, height: height), c.w > 0, c.h > 0 else { return }
+        if let pv = pageView, pv.area.intersects(c) { pageView = nil }
         for by in (c.y / Self.block)...((c.maxY - 1) / Self.block) {
             for bx in (c.x / Self.block)...((c.maxX - 1) / Self.block) { blockState[by * cols + bx] = s }
         }
@@ -68,14 +71,30 @@ final class ReplayJudge: Judging {
         }
     }
     var serialChange: UInt64 = 0
+    /// The blocks under `r` show `state` now; the pictures there are left as they are (a page scrolled: they moved).
+    func setBlocks(_ r: PixelRect, state s: UInt64) {
+        serialChange += 1
+        guard let c = r.clamped(width: width, height: height), c.w > 0, c.h > 0 else { return }
+        for by in (c.y / Self.block)...((c.maxY - 1) / Self.block) {
+            for bx in (c.x / Self.block)...((c.maxX - 1) / Self.block) { blockState[by * cols + bx] = s }
+        }
+    }
 
     static func fnv(_ h: inout UInt64, _ v: UInt64) {
         var x = v
         for _ in 0..<8 { h ^= x & 0xFF; h = h &* 0x100000001B3; x >>= 8 }
     }
+    /// A scrolled page on screen: its area and how far it is scrolled. A rectangle wholly inside it shows the page's pixels
+    /// at its place on the page, wherever that is on screen, so its content is that place (the detector's keys are the
+    /// pixels, not the place on screen): a slice that follows the scrolling sees what it saw before.
+    var pageView: (area: PixelRect, offset: Int)?
     /// The content of a rectangle (for whole passes and slices): its place and size and what each block in it shows.
     func content(_ r: PixelRect) -> UInt64 {
         var h: UInt64 = 0xCBF29CE484222325
+        if let pv = pageView, pv.area.intersection(r) == r {
+            Self.fnv(&h, 0x9A6E); Self.fnv(&h, UInt64(r.x)); Self.fnv(&h, UInt64(r.y - pv.area.y + pv.offset)); Self.fnv(&h, UInt64(r.w)); Self.fnv(&h, UInt64(r.h))
+            return h
+        }
         Self.fnv(&h, UInt64(r.x)); Self.fnv(&h, UInt64(r.y)); Self.fnv(&h, UInt64(r.w)); Self.fnv(&h, UInt64(r.h))
         guard let c = r.clamped(width: width, height: height), c.w > 0, c.h > 0 else { return h }
         for by in (c.y / Self.block)...((c.maxY - 1) / Self.block) {
@@ -111,10 +130,17 @@ final class ReplayJudge: Judging {
         }
         let thin = A.shortSide < Detector.thinBelow && max(A.w, A.h) > 2 * A.shortSide
         let W = thin ? Detector.grown(A, to: Detector.thinBelow, width: width, height: height) : A
-        out.append(Task(key: Key(pass: .whole, rect: W, content: content(W)), rect: W, cost: cost(W, pieces: Detector.pieces(W).count),
-                        borderline: big(W), flag: false, pass: .whole))
+        // As the detector with `sharesIdenticalEntries`: an entry over exactly an earlier entry's rectangle, in the same
+        // pieces, shares its key and outcome (off, as in the app, they stay apart).
+        func entry(_ r: PixelRect, _ pass: JudgePass, cost c: Int, samePieces: (PixelRect) -> Bool) -> Task {
+            if sharesIdenticalEntries, let t = out.first(where: { $0.rect == r && samePieces(r) }) {
+                return Task(key: t.key, rect: r, cost: t.cost, borderline: t.borderline, flag: t.flag, pass: pass)
+            }
+            return Task(key: Key(pass: pass, rect: r, content: content(r)), rect: r, cost: c, borderline: big(r), flag: false, pass: pass)
+        }
+        out.append(entry(W, .whole, cost: cost(W, pieces: Detector.pieces(W).count), samePieces: { _ in true }))
         for s in thin ? [] : Detector.slices(A, size: 512, stride: 384, anchor: ctx.sliceAnchor) {
-            out.append(Task(key: Key(pass: .slice, rect: s, content: content(s)), rect: s, cost: 2, borderline: big(s), flag: false, pass: .slice))
+            out.append(entry(s, .slice, cost: 2, samePieces: { Detector.pieces($0) == [$0] }))
         }
         return out
     }
@@ -154,12 +180,15 @@ final class ReplayJudge: Judging {
         finderSeen[fk] = finderSerial
         if finderSeen.count > FinderCache.defaultCapacity, let oldest = finderSeen.min(by: { $0.value < $1.value }) { finderSeen[oldest.key] = nil }
         lastOverheadMs = ms
+        workMs += ms
         clockNs += UInt64(ms * 1_000_000)
     }
 
     // MARK: Counters, for the measurements
 
     var judgements = 0, calls = 0
+    /// The judge's own time so far (models, the finder and the exact keys), in milliseconds: the CPU the judging takes.
+    var workMs = 0.0
     var now = 0.0
     /// Judgements spent on entries already judged clean before on the same pixels (borderline ones and ones waiting for
     /// their clean checks), and on entries never judged.
@@ -173,20 +202,25 @@ final class ReplayJudge: Judging {
 
     func run(_ all: [Task], budget: Int, only: ((Task) -> Bool)? = nil) -> FrameVerdict {
         serial += 1; calls += 1
-        var verdicts: [RegionVerdict] = []
         var left = min(budget, Register.DETECTOR_CALL_CAP), spent = 0, nextCost = 0, overloaded = 0
-        var fresh: [Task] = [], again: [Task] = [], firstOf: Set<Key> = [], dup: [Task] = []
-        for t in all where only?(t) ?? true {
+        var fresh: [Task] = [], again: [Task] = [], firstOf: Set<Key> = []
+        // Each entry's verdict, by its place in the call: the cached ones now, the rest once judged.
+        var out = [RegionVerdict?](repeating: nil, count: all.count)
+        var asked: [Int] = []
+        for (k, t) in all.enumerated() where only?(t) ?? true {
             if only == nil && (reusable(t.key) || flaggedKeys.contains(t.key)) {
                 let flag = flaggedKeys.contains(t.key)
-                verdicts.append(RegionVerdict(rect: t.rect, display: flag ? .cover : .clear, reason: flag ? .bothFamilies : .judgedClean, pass: t.pass))
+                out[k] = RegionVerdict(rect: t.rect, display: flag ? .cover : .clear, reason: flag ? .bothFamilies : .judgedClean, pass: t.pass)
                 continue
             }
-            if firstOf.contains(t.key) { dup.append(t); continue }
+            asked.append(k)
+            if firstOf.contains(t.key) { continue }
             firstOf.insert(t.key)
             if seen[t.key] == nil { fresh.append(t) } else { again.append(t) }
         }
-        if let w = fresh.firstIndex(where: { $0.pass == .whole }), w > 1 { fresh.insert(fresh.remove(at: w), at: 1) }
+        // As the detector: the entry carrying the whole pass's key comes second (shared, that is the picture's entry).
+        let wholeKey = all.first { $0.pass == .whole }?.key
+        if let w = fresh.firstIndex(where: { $0.key == wholeKey }), w > 1 { fresh.insert(fresh.remove(at: w), at: 1) }
         again.sort { seen[$0.key]!.serial < seen[$1.key]!.serial }
         var judged: [Key: Bool] = [:]
         for t in fresh + again {
@@ -199,19 +233,26 @@ final class ReplayJudge: Judging {
             if !t.flag && !reusable(t.key) { seen[t.key] = (serial, now) } else { seen[t.key] = nil }
             judged[t.key] = t.flag
         }
-        for t in fresh + again + dup {
+        for k in asked {
+            let t = all[k]
             if let flag = judged[t.key] {
-                verdicts.append(RegionVerdict(rect: t.rect, display: flag ? .cover : .clear, reason: flag ? .bothFamilies : .judgedClean, pass: t.pass))
+                out[k] = RegionVerdict(rect: t.rect, display: flag ? .cover : .clear, reason: flag ? .bothFamilies : .judgedClean, pass: t.pass)
             } else if only != nil {
                 continue
             } else if let s = seen[t.key] {
-                verdicts.append(RegionVerdict(rect: t.rect, display: .clear, reason: now - s.at >= 30 ? .rejudgeDue : .judgedEarlier, pass: t.pass))
+                out[k] = RegionVerdict(rect: t.rect, display: .clear, reason: now - s.at >= 30 ? .rejudgeDue : .judgedEarlier, pass: t.pass)
             } else {
                 overloaded += 1
-                verdicts.append(RegionVerdict(rect: t.rect, display: t.pass == .region ? .contain : .cover, reason: .overload, pass: t.pass))
+                out[k] = RegionVerdict(rect: t.rect, display: t.pass == .region ? .contain : .cover, reason: .overload, pass: t.pass)
             }
         }
+        // In the call's order of entries, as the detector reports them (pictures, the whole pass, the slices): the pipeline
+        // makes covers in this order, and a cover for an entry left unjudged goes into one already made that holds it.
+        // (Reported in the order of work, the whole pass came second, and every picture left unjudged went into its cover:
+        // the replay held a handful of covers where the live run held about 470.)
+        let verdicts = out.compactMap { $0 }
         clockNs += UInt64(Double(spent) * msPerJudgement * 1_000_000)
+        workMs += Double(spent) * msPerJudgement
         judgements += spent
         let w = Set(all.map(\.key).filter(waiting)).count
         return FrameVerdict(regions: verdicts, coverWindow: false, strike: false, hot: false, judgements: spent, overloaded: overloaded,
@@ -362,6 +403,61 @@ struct ReplayChange {
     var windows: [WindowInfo]? = nil
     var add: [ReplayJudge.Picture] = []
     var remove: Set<Int> = []
+    /// The page (`LiveReplay.page`) scrolled to this offset (page pixels): its area is the frame's change.
+    var scrollTo: Int? = nil
+    /// The page's canvas (`LiveReplay.canvas`) drew its next frame: its area is the frame's change.
+    var canvasFrame = false
+}
+
+/// A page in a window that scrolls (run 7's scenario D): pictures and noise in page pixels, shown in `area` from an offset
+/// down. A scroll moves every pixel and picture by exactly the offset's change, as a browser's scrolling does, so the
+/// pipeline's motion finder sees it as it does live; pictures keep their keys as they move (the same pixels), and one cut
+/// by the area's edge is another picture.
+struct ReplayPage {
+    static let firstID = 500_000
+    var area: PixelRect
+    var height: Int
+    var pictures: [ReplayJudge.Picture]
+    var seed: UInt64 = 0x5EED_0D
+
+    /// Blocks of four thumbnails above six lines of twelve words (run 7's busy page: desktop-picture thumbnails and plain
+    /// text; its finder proposed about 460 pictures in the scrolled area), every `borderlineEvery`-th picture borderline.
+    static func thumbnails(area: PixelRect, height: Int, borderlineEvery: Int) -> ReplayPage {
+        var rects: [PixelRect] = []
+        var y = 40
+        while y + 480 < height {
+            for k in 0..<4 { rects.append(PixelRect(x: 40 + 460 * k, y: y, w: 400, h: 260)) }
+            for l in 0..<6 { for w in 0..<12 { rects.append(PixelRect(x: 40 + 156 * w, y: y + 290 + 30 * l, w: 120, h: 24)) } }
+            y += 480
+        }
+        let pics = rects.enumerated().map { i, r in
+            ReplayJudge.Picture(rect: r, id: firstID + i, borderline: borderlineEvery > 0 && i % borderlineEvery == 1)
+        }
+        return ReplayPage(area: area, height: height, pictures: pics)
+    }
+
+    /// Scrolling up and down by `step` pixels a frame, `fps` frames a second, from `t0` to `t1` (the busy page bounced
+    /// between its top and bottom by 3 CSS pixels every 33 ms).
+    func scrolling(from t0: Double, to t1: Double, fps: Double = 30, step: Int = 6) -> [ReplayChange] {
+        var out: [ReplayChange] = [], o = 0, d = step
+        let bottom = height - area.h
+        var t = t0
+        while t < t1 {
+            if o + d > bottom || o + d < 0 { d = -d }
+            o += d
+            out.append(ReplayChange(t: t, rects: [area], scrollTo: o))
+            t += 1 / fps
+        }
+        return out
+    }
+}
+
+/// A canvas animating in a window (run 7's scenario E): every frame new pixels over all of it, the pictures the finder
+/// proposes in it changing with them.
+struct ReplayCanvas {
+    static let firstID = 700_000
+    var area: PixelRect
+    var frame = 0
 }
 
 /// Drives a pipeline through a replay, as the app does: frames reach a mailbox at their times and are judged one at a
@@ -414,6 +510,60 @@ final class LiveReplay {
         p.stillLookPace = (Register.TICK, EnergyMode.full.lookEvery)
     }
 
+    /// A page that scrolls (`ReplayChange.scrollTo`), and a canvas that animates (`ReplayChange.canvasFrame`).
+    var page: ReplayPage?
+    var canvas: ReplayCanvas?
+
+    /// Shows the page at offset `s`: every pixel of its area from the page, and the pictures there where they now stand.
+    func showPage(_ pg: ReplayPage, offset s: Int) {
+        let a = pg.area, width = img.width
+        img.pixels.withUnsafeMutableBufferPointer { px in
+            for y in a.y..<a.maxY {
+                let py = UInt64(y - a.y + s)
+                var k = (y * width + a.x) * 4
+                for x in 0..<a.w {
+                    var z = (py << 16 | UInt64(x)) ^ pg.seed
+                    z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) &* 0x94D049BB133111EB; z ^= z >> 31
+                    px[k] = UInt8(truncatingIfNeeded: z); px[k + 1] = UInt8(truncatingIfNeeded: z >> 8); px[k + 2] = UInt8(truncatingIfNeeded: z >> 16)
+                    k += 4
+                }
+            }
+        }
+        judge.setBlocks(a, state: 1 << 42 | UInt64(s))
+        judge.pageView = (a, s)
+        judge.pictures.removeAll { $0.id >= ReplayPage.firstID && $0.id < ReplayCanvas.firstID }
+        for p in pg.pictures {
+            let r = PixelRect(x: a.x + p.rect.x, y: a.y + p.rect.y - s, w: p.rect.w, h: p.rect.h)
+            guard let c = r.intersection(a), min(c.w, c.h) >= 10 else { continue }
+            var q = p
+            q.rect = c
+            q.version = (c.y - r.y) * 100_000 + (r.maxY - c.maxY)
+            judge.pictures.append(q)
+        }
+    }
+
+    /// The canvas's next frame: new pixels over all of it, and three pictures in it at new places (moving shapes).
+    func nextCanvasFrame() {
+        guard var cv = canvas else { return }
+        cv.frame += 1
+        canvas = cv
+        paint(cv.area, state: nil)
+        judge.pictures.removeAll { $0.id >= ReplayCanvas.firstID }
+        for k in 0..<3 {
+            let w = 160, h = 120
+            let x = cv.area.x + (cv.frame * 7 + k * 300) % max(1, cv.area.w - w), y = cv.area.y + (cv.frame * 5 + k * 200) % max(1, cv.area.h - h)
+            judge.pictures.append(ReplayJudge.Picture(rect: PixelRect(x: x, y: y, w: w, h: h), id: ReplayCanvas.firstID + cv.frame * 3 + k))
+        }
+    }
+
+    /// The judge's sharing of identical entries (`Detector.sharesIdenticalEntries`; off, as in the app).
+    var sharesIdenticalEntries: Bool {
+        get { judge.sharesIdenticalEntries }
+        set { judge.sharesIdenticalEntries = newValue }
+    }
+    /// Step 3b's calls in each look (`DisplayPipeline.lastRechecks`), with the look's time.
+    var rechecks: [(t: Double, calls: [DisplayPipeline.RecheckCall])] = []
+
     var map: CaptureMap {
         CaptureMap(displayBounds: d.bounds, contentRect: CGRect(origin: .zero, size: d.bounds.size), contentScale: 1, scaleFactor: 2,
                    pixelWidth: img.width, pixelHeight: img.height)!
@@ -462,6 +612,7 @@ final class LiveReplay {
             self.check(e, at: t + Double(self.judge.clockNs - c0) / 1e9)
         })
         let look = p.runSerial != runs0
+        if look { rechecks.append((t, p.lastRechecks)) }
         var ms = Double(judge.clockNs - c0) / 1e6
         // A look that made no call still took its own time; a frame that made no look took none.
         if look { ms += judge.lookOverheadMs }
@@ -503,7 +654,9 @@ final class LiveReplay {
                     watches.append(Watch(rect: CGRect(x: CGFloat(a.rect.x) / 2, y: CGFloat(a.rect.y) / 2, width: CGFloat(a.rect.w) / 2,
                                                       height: CGFloat(a.rect.h) / 2), since: arrival))
                 }
-                for r in c.rects { paint(r, state: c.state) }
+                if let o = c.scrollTo, let pg = page { showPage(pg, offset: o) }
+                else if c.canvasFrame { nextCanvasFrame() }
+                else { for r in c.rects { paint(r, state: c.state) } }
                 mailbox.offer(frame(.complete, dirty: c.rects, at: arrival))
             } else {
                 mailbox.offer(frame(.idle, dirty: [], at: arrival))
