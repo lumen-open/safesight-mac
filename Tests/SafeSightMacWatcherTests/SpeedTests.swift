@@ -36,8 +36,33 @@ import RegionFinder
         d.resetTimings()
         let again = p.process(Fixtures.frame(page, display: display, scale: 1, dirty: whole, t: 2), snapshot: window, now: 2)
         #expect(p.lastTimings.judgements == 0, "every verdict and the finder's proposals come from the exact-match caches")
-        #expect(d.timings.finderCacheHits == 1)
+        // The window's call, and (`FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY`) the flag's cover judged at its own size in the same
+        // look, as the window's call no longer counts its rounds.
+        #expect(d.timings.finderCacheHits == (p.flaggedRoundsOwnSizeOnly ? 2 : 1))
         #expect(again.covers(CGRect(x: 420, y: 40, width: 120, height: 120), kind: .plain), "a cached flag covers as before")
+    }
+
+    /// With the rule before `FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY`, the window's call alone counted the flag's cover.
+    @Test func aReloadedPageIsJudgedByOneCallWithTheRuleBefore() {
+        let d = Fixtures.detector()
+        let p = DisplayPipeline(display: display, judger: d, budgetShare: 1e9, ignoredPIDs: [], callWallMs: .infinity)
+        p.rulesBeforeFlaggedOwnSize = true
+        var page = Fixtures.blank(600, 400)
+        Fixtures.paint(&page, PixelRect(x: 40, y: 40, w: 120, h: 90), channel: nil, seed: 3)
+        Fixtures.paint(&page, PixelRect(x: 300, y: 200, w: 100, h: 100), channel: nil, seed: 4)
+        Fixtures.paintFlagged(&page, PixelRect(x: 420, y: 40, w: 120, h: 120))
+        let whole = [PixelRect(x: 0, y: 0, w: 600, h: 400)]
+        _ = p.process(Fixtures.frame(page, display: display, scale: 1, t: 0), snapshot: window, now: 0)
+        for n in 1..<VerdictCache.CLEAN_CHECKS {
+            let t = 0.3 * Double(n)
+            _ = p.process(Fixtures.frame(Fixtures.blank(600, 400), display: display, scale: 1, dirty: whole, t: t), snapshot: window, now: t)
+            _ = p.process(Fixtures.frame(page, display: display, scale: 1, dirty: whole, t: t + 0.1), snapshot: window, now: t + 0.1)
+        }
+        _ = p.process(Fixtures.frame(Fixtures.blank(600, 400), display: display, scale: 1, dirty: whole, t: 1), snapshot: window, now: 1)
+        d.resetTimings()
+        let again = p.process(Fixtures.frame(page, display: display, scale: 1, dirty: whole, t: 2), snapshot: window, now: 2)
+        #expect(p.lastTimings.judgements == 0 && d.timings.finderCacheHits == 1)
+        #expect(again.covers(CGRect(x: 420, y: 40, width: 120, height: 120), kind: .plain))
     }
 
     /// While nothing changes, pictures seen clean once get their second clean check in the background (step 3c), so a

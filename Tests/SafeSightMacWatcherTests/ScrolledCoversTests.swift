@@ -151,6 +151,162 @@ import Testing
         #expect(copyIndex(p).map { p.held[$0].clean } == 1, "counted from the next: \(p.heldLines)")
     }
 
+    /// A flag found by the window's call in the look content moved, over where a cover's content went and nowhere its
+    /// source stood, marks the copy made there as once flagged: it is not counted in that look, but the flag still reaches
+    /// it. Here a fast scroll (80 rows) takes one cover's content to a copy and moves its neighbour with its content; the
+    /// flag lies over the copy and the moved neighbour, and the flag's own cover merges into the neighbour. The copy is then
+    /// judged at its own size, and a picture flagged up close stays covered. As with the rules before.
+    @Test(arguments: [false, true]) func aFlagInTheLookContentMovedMarksWhereItWent(before: Bool) {
+        let went = CGRect(x: 100, y: 180, width: 100, height: 40), neighbour = CGRect(x: 150, y: 120, width: 40, height: 40)
+        let flag = PixelRect(x: 160, y: 190, w: 20, h: 20)
+        var flagNow = false
+        let zoom = UsableCoversTests.zoomJudge()
+        let judge = VerdictScript { area in
+            guard flagNow else { return zoom.answer(area) }
+            var v = VerdictScript.clean(area)
+            if area.intersection(flag) == flag { v.regions.append(RegionVerdict(rect: flag, display: .cover, reason: .bothFamilies, pass: .region)) }
+            return v
+        }
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        p.rulesBeforeScrollCovers = before
+        let snap = Fixtures.oneWindow(d.bounds)
+        let page = UsableCoversTests.texturedPage()
+        _ = p.process(Fixtures.frame(UsableCoversTests.scrolledFrame(page, offset: 200), display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        let pageCall = CGRect(x: 0, y: 0, width: 600, height: 300)
+        p.held = [source, neighbour].map { r in
+            var h = DisplayPipeline.Held(target: t, rel: r, whole: false, kind: .plain, clean: 0, fromOverload: true, call: pageCall)
+            h.lastGlobal = r
+            return h
+        }
+        var img = UsableCoversTests.scrolledFrame(page, offset: 120)
+        Fixtures.paint(&img, PixelRect(x: 100, y: 180, w: 20, h: 10), channel: nil, seed: 99)
+        flagNow = true
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [scrolled], t: 0.1), snapshot: snap, now: 0.1)
+        flagNow = false
+        guard let i = p.held.firstIndex(where: { $0.rel == went }) else { Issue.record("no copy: \(p.heldLines)"); return }
+        #expect(p.held[i].fromMotion && p.held[i].everFlagged && p.held[i].clean == 0, "the copy is a flag's cover: \(p.heldLines)")
+        let callsBefore = judge.calls.count
+        var plan = p.lastPlan
+        for k in 1...10 { plan = idle(p, at: 0.1 + 0.5 * Double(k)) }
+        let own = judge.calls[callsBefore...].filter { $0 == PixelRect(x: 100, y: 180, w: 100, h: 40) }.count
+        #expect(plan.covers(went) && own >= 1, "judged at its own size (\(own) calls) and flagged there, it stays covered: \(p.heldLines)")
+    }
+
+    /// The same, where the copy is partly behind another window (so the window's call does not count it, as on main): the
+    /// window's flag over the part on show still marks it, though the copy's own call in that look finds nothing there.
+    @Test func aFlagInTheLookContentMovedMarksACopyPartlyBehindAWindow() {
+        let went = CGRect(x: 100, y: 180, width: 100, height: 40), neighbour = CGRect(x: 150, y: 120, width: 40, height: 40)
+        let flag = PixelRect(x: 160, y: 190, w: 20, h: 20)
+        var flagNow = false
+        let judge = VerdictScript { area in
+            var v = VerdictScript.clean(area)
+            // Flagged only in the window's call (in the context of the page), so that no call over the copy alone finds it.
+            if flagNow, area.w >= 300, area.intersection(flag) == flag {
+                v.regions.append(RegionVerdict(rect: flag, display: .cover, reason: .bothFamilies, pass: .region))
+            }
+            return v
+        }
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        // A small window in front of the page, over the right end of where the content goes.
+        let snap = WindowSnapshot(windows: [WindowInfo(number: 11, ownerPID: 501, layer: 0, bounds: CGRect(x: 180, y: 170, width: 80, height: 60)),
+                                            WindowInfo(number: 10, ownerPID: 500, layer: 0, bounds: d.bounds)], time: 0)
+        let page = UsableCoversTests.texturedPage()
+        _ = p.process(Fixtures.frame(UsableCoversTests.scrolledFrame(page, offset: 200), display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        let pageCall = CGRect(x: 0, y: 0, width: 600, height: 300)
+        p.held = [source, neighbour].map { r in
+            var h = DisplayPipeline.Held(target: t, rel: r, whole: false, kind: .plain, clean: 0, fromOverload: true, call: pageCall)
+            h.lastGlobal = r
+            return h
+        }
+        var img = UsableCoversTests.scrolledFrame(page, offset: 120)
+        Fixtures.paint(&img, PixelRect(x: 100, y: 180, w: 20, h: 10), channel: nil, seed: 99)
+        flagNow = true
+        _ = p.process(Fixtures.frame(img, display: d, scale: 1, dirty: [scrolled], t: 0.1), snapshot: snap, now: 0.1)
+        guard let i = p.held.firstIndex(where: { $0.target == t && $0.rel == went }) else { Issue.record("no copy: \(p.heldLines)"); return }
+        #expect(!p.shownWhole(p.held[i], snap, p.visibleByTarget(snap)), "partly behind the small window: \(p.heldLines)")
+        // (Its own call in that look, which found nothing, may count a round: a call of its own size counts.)
+        #expect(p.held[i].everFlagged && !p.countable(i), "the copy is a flag's cover: \(p.heldLines)")
+    }
+
+    /// A cover ever flagged has its clean rounds only from calls of its own size (`FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY`):
+    /// the full re-judge over its whole window, which holds all of it, does not count one for it. With the rule before, it
+    /// did, and a cover three rounds in lifted on it; now it is judged at its own size, where the picture flags.
+    @Test(arguments: [false, true]) func aFlaggedCoverHasRoundsOnlyFromCallsOfItsOwnSize(before: Bool) {
+        let judge = UsableCoversTests.zoomJudge()
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        p.rulesBeforeFlaggedOwnSize = before
+        let snap = Fixtures.oneWindow(d.bounds)
+        _ = p.process(Fixtures.frame(Fixtures.blank(600, 400), display: d, scale: 1, t: 0), snapshot: snap, now: 0)
+        var flagged = DisplayPipeline.Held(target: t, rel: source, whole: false, kind: .plain, clean: 3)
+        flagged.everFlagged = true
+        flagged.lastGlobal = source
+        p.held = [flagged]
+        let callsBefore = judge.calls.count
+        let plan = idle(p, at: Register.FULL_REJUDGE_SHOW_FIRST + 0.1)
+        let calls = judge.calls[callsBefore...]
+        #expect(calls.contains { $0.w * $0.h >= 600 * 400 }, "the full re-judge ran: \(Array(calls))")
+        if before {
+            #expect(!plan.touches(source), "rule before: the window's call counted its fourth round: \(p.heldLines)")
+        } else {
+            #expect(plan.covers(source) && p.held.contains { $0.rel == source && $0.clean < Register.VIDEO_VOTE },
+                    "not counted by the larger call: \(p.heldLines)")
+            #expect(calls.contains(PixelRect(x: 100, y: 100, w: 100, h: 40)), "judged at its own size: \(Array(calls))")
+        }
+    }
+
+    /// A flag found by a second clean check (step 3c) marks every cover it lies over as once flagged, not only the one its
+    /// own cover merges into, so none of them is then counted inside a larger call.
+    @Test func aSecondCheckFlagMarksEveryCoverItLiesOver() {
+        let flag = PixelRect(x: 120, y: 125, w: 20, h: 10)
+        let judge = SecondCheckJudge()
+        let p = DisplayPipeline(display: d, judger: judge, budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        let snap = Fixtures.oneWindow(d.bounds)
+        _ = p.process(Fixtures.frame(UsableCoversTests.scrolledFrame(UsableCoversTests.texturedPage(), offset: 200), display: d, scale: 1, t: 0),
+                      snapshot: snap, now: 0)
+        var unjudged = DisplayPipeline.Held(target: t, rel: source, whole: false, kind: .plain, clean: 2, fromOverload: true,
+                                            call: CGRect(x: 0, y: 0, width: 600, height: 300))
+        unjudged.lastGlobal = source
+        var copy = DisplayPipeline.Held(target: t, rel: copyPlace, whole: false, kind: .plain, clean: 2)
+        copy.fromMotion = true; copy.call = unjudged.call; copy.lastGlobal = copyPlace
+        p.held = [unjudged, copy]
+        var waiting = VerdictScript.clean(PixelRect(x: 0, y: 0, w: 1, h: 1))
+        waiting.secondChecksLeft = 1
+        p.noteSecondChecks(waiting, now: 0)
+        judge.background = FrameVerdict(regions: [RegionVerdict(rect: flag, display: .cover, reason: .bothFamilies, pass: .region)],
+                                        coverWindow: false, strike: false, hot: false, judgements: 2, overloaded: 0)
+        _ = idle(p, at: 0.5)
+        #expect(judge.backgroundCalls >= 1, "a second check ran")
+        let under = p.held.indices.filter { p.held[$0].rel.intersects(CGRect(x: 120, y: 125, width: 20, height: 10)) }
+        #expect(under.count >= 2 && under.allSatisfy { p.held[$0].everFlagged && p.held[$0].clean == 0 && !p.countable($0) },
+                "every cover under the flag is a flag's: \(p.heldLines)")
+    }
+
+    /// A flag's cover is made with neither `fromOverload` nor `fromMotion` (and not yet marked `everFlagged`): that is how it
+    /// is told from the covers that may be counted inside (`madeForAFlag`). Every kind of flag's cover `covers(from:)`
+    /// makes has neither mark, and only a cover for an entry left unjudged has `fromOverload`.
+    @Test func aFlagsCoverIsMadeWithNeitherMark() {
+        let p = DisplayPipeline(display: d, judger: Self.clean(), budgetShare: 1e6, ignoredPIDs: [], callWallMs: .infinity)
+        let map = CaptureMap(displayBounds: d.bounds, contentRect: CGRect(origin: .zero, size: d.bounds.size), contentScale: 1,
+                             scaleFactor: 1, pixelWidth: 600, pixelHeight: 400)!
+        let img = UsableCoversTests.scrolledFrame(UsableCoversTests.texturedPage(), offset: 200)
+        let picture = PixelRect(x: 40, y: 40, w: 60, h: 60)
+        let flags = [RegionVerdict(rect: picture, display: .cover, reason: .bothFamilies, pass: .region),
+                     RegionVerdict(rect: PixelRect(x: 0, y: 0, w: 128, h: 128), display: .cover, reason: .bothFamilies, pass: .slice),
+                     RegionVerdict(rect: PixelRect(x: 300, y: 200, w: 128, h: 128), display: .cover, reason: .bothFamilies, pass: .slice),
+                     RegionVerdict(rect: PixelRect(x: 0, y: 0, w: 600, h: 300), display: .cover, reason: .bothFamilies, pass: .whole),
+                     RegionVerdict(rect: PixelRect(x: 200, y: 40, w: 60, h: 60), display: .contain, reason: .bothFamilies, pass: .region)]
+        let unjudged = RegionVerdict(rect: PixelRect(x: 400, y: 40, w: 60, h: 60), display: .cover, reason: .overload, pass: .region)
+        for (regions, coverWindow) in [(flags, false), ([RegionVerdict](), true)] {
+            let v = FrameVerdict(regions: regions + [unjudged], coverWindow: coverWindow, strike: false, hot: false, judgements: 2, overloaded: 1)
+            let made = p.covers(from: v, target: t, origin: .zero, img: img, map: map, callArea: CGRect(x: 0, y: 0, width: 600, height: 300),
+                                visibleBox: d.bounds)
+            let forFlags = made.filter { $0.rel != CGRect(x: 400, y: 40, width: 60, height: 60) }
+            #expect(!forFlags.isEmpty && forFlags.allSatisfy { $0.madeForAFlag && !$0.countableInside && !$0.countableInsideScrolled },
+                    "\(forFlags.map { ($0.rel, $0.whole, $0.fromOverload, $0.fromMotion) })")
+            #expect(made.filter { !$0.madeForAFlag }.allSatisfy { $0.fromOverload && $0.rel == CGRect(x: 400, y: 40, width: 60, height: 60) })
+        }
+    }
+
     /// A copy is judged with the call over the area its content moved in, not the call its source was made by: a cover
     /// made by a call over its own place alone, scrolled out of that place, is still grouped and lifted with no call of its own.
     @Test func aCopyTakesTheCallOverWhereItsContentMoved() {
@@ -204,6 +360,7 @@ import Testing
         let u = UsableCoversTests()
         var sim = u.pageSim()
         sim.p.rulesBeforeScrollCovers = before
+        sim.p.rulesBeforeFlaggedOwnSize = before
         sim.full()
         _ = sim.settle(limit: 400)
         let open = sim.t
@@ -243,5 +400,21 @@ import Testing
         #expect(before.clear != nil && after.clear != nil, "both clear")
         #expect((after.clear ?? .infinity) <= (before.clear ?? .infinity), "no later")
         #expect(after.judgements <= before.judgements, "no more judgements")
+    }
+}
+
+/// A judge whose calls all come back clean, and whose second clean checks (step 3c) come back as `background`.
+final class SecondCheckJudge: Judging {
+    var background: FrameVerdict?
+    var backgroundCalls = 0
+    func judgeArea(_ frame: RGBAImage, context: JudgeContext, within area: PixelRect, budget: Int,
+                   progress: ((JudgeProgress) -> Void)?) -> FrameVerdict {
+        VerdictScript.clean(area)
+    }
+    func setRule(_ rule: DetectorRule) {}
+    func checkAgainInBackground(_ frame: RGBAImage, context: JudgeContext, within area: PixelRect, budget: Int) -> FrameVerdict? {
+        guard let background else { return nil }
+        backgroundCalls += 1
+        return background
     }
 }

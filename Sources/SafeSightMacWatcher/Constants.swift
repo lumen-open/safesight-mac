@@ -63,6 +63,11 @@ public enum Register {
     /// It needs the same four clean rounds, each of every pixel it hides; any change under it starts them again; it is not
     /// counted in the look its content moved in; any flag over it makes it a flag's cover again. False: the rules before.
     public static let SCROLLED_COVERS_COUNT_INSIDE = true
+    /// A cover ever flagged has its clean rounds only from calls of its own size: a call larger than it (its window's call
+    /// over a changed area, or the full re-judge `FULL_REJUDGE_SHOW_FIRST`) still starts its count again on a flag over it,
+    /// but never counts a round for it. A tightening found in review on 5 December 2026: before it, a window's call that
+    /// held all of such a cover counted a round for it. False: the rule before.
+    public static let FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY = true
     /// How long the models may take to warm up when the detector loads (`Detector.warmUp`), every display covered whole
     /// meanwhile. Past it, the detector counts as failed: the displays stay covered whole and the repair card offers to
     /// try again. Not in the register; a working value, well above the measured warm-up (spec/detector-contract.md).

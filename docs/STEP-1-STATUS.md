@@ -309,15 +309,19 @@ The founder's decision of 5 December 2026, built behind one switch, `SCROLLED_CO
 
 - A plain cover made where scrolled content went (a copy, `fromMotion`), and a cover that such a copy merged into, is judged as a cover for entries left unjudged is: it may be counted by a larger call that holds all of it, and grouped with other such covers in step 3b, instead of having a call of its own size every round.
 - A copy of scrolled content merging into a cover no longer marks that cover as once flagged. It starts the cover's count again, as before, and is recorded as `scrolledInto`. "Once flagged" (`everFlagged`) now means only what its name says: a picture under it, or under a cover merged into it, was flagged.
-- What stays as it was: a cover any picture flagged, a copy of such a cover, and any cover merged with one are judged by calls of their own size every round. A cover lifts after four clean rounds, each of every pixel it hides; any change under it starts them again; a flag found later over a counted cover marks it as once flagged and starts its count again. A cover whose content moved in a look is not counted by a larger call in that look. The half-second limit for covering what is left unjudged is unchanged. Nothing is shown before it is judged clean.
+- What stays as it was: a cover any picture flagged, a copy of such a cover, and any cover merged with one are judged by calls of their own size every round. A cover lifts after four clean rounds, each of every pixel it hides; any change under it starts them again. A cover whose content moved in a look is not counted by a larger call in that look. The half-second limit for covering what is left unjudged is unchanged. What these covers hide is shown only after those four clean rounds.
+- Any flag over a counted cover marks it as once flagged and starts its count again, from then on needing calls of its own size: a flag in its own call or a call it is shared into, as before; a flag in the window's call in the look its content moved, over where it stands now (`markIfFlagged`; that look does not count it, but the flag still reaches it); and a flag found by a second clean check (step 3c) over it, where before only the cover the flag's own cover merged into was marked.
 - The covers that move with scrolled content, and the copies, are judged again by a call over the area the content moved in (on main they had no call, so they had calls of their own).
-- Whether covers speed the budget up (`settling`) is as on main: a cover a scrolled copy merged into does not.
+- Whether covers speed the budget up (`settling`): a cover a scrolled copy merged into does not, as on main (where it was marked as once flagged). The switch marks more covers as once flagged than main does (a copy of a flag's cover, a cover merged on the same place with a flag's cover, a cover under a flag found in the look its content moved or by a second check), and such a cover does not speed the budget up. That can only slow lifting, never show anything sooner.
+- A flag's cover is made with neither mark (`fromOverload`, `fromMotion`) and not yet marked as once flagged; having neither mark is how it is told from the covers that may be counted inside (`madeForAFlag`), and a test pins that every kind of flag's cover is made so.
+
+**A tightening found in review: a flagged cover's rounds come only from calls of its own size** (`FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY`, on; tests can run the rule before with `rulesBeforeFlaggedOwnSize`). A cover ever flagged is judged at its own size every round (step 3b), but a window's call that held all of it (a call over the window's changed area, or the full re-judge every 30 s) also counted a clean round for it, so one of its four rounds could come from a call larger than itself. Now such a call only starts its count again on a flag over it; the cover is left to be judged at its own size in the same look, and only that counts its rounds. This applies to every cover ever flagged, whether or not scrolling made it.
 
 **What it gives up.** Those covers lose their own close-up check: content under them is shown on the larger call's four clean rounds, where before they also had a call of their own size every round. Covers of a flag keep theirs.
 
 **Measured.** A busy page in a release build (`ScrolledCoversTests.aScrolledBusyPageClearsSooner`: the Dock's display-sized window over Safari, 80 pictures and 32 lines of text a screen, every third picture borderline, scrolled 8 rows a frame for 60 s, then still):
 
-| From the stop | Rules before | Switch on |
+| From the stop | Both switches off | Both on |
 |---|---|---|
 | Under half covered | 73.0 s | 18.5 s |
 | Nothing covered | 74.8 s | 24.4 s |
@@ -326,7 +330,7 @@ The founder's decision of 5 December 2026, built behind one switch, `SCROLLED_CO
 | Calls a look | 3.19 | 2.31 |
 | Calls of one cover a look | 2.71 | 1.27 |
 
-The replays of the seventh live run measure the same with the switch off and on, to the last figure:
+The replays of the seventh live run measure the same, to the last figure, in three settings: both switches off, `SCROLLED_COVERS_COUNT_INSIDE` on with `FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY` off, and both on. The busy page above measures the same with the second switch off and on. No scene here holds a flagged cover inside a larger call, so what the second switch costs is not measured by them. On the busy page it costs nothing with the first switch on; with the first switch off (where scrolled copies mark the covers they merge into as once flagged), the second alone makes the page slower to clear: under half covered at 101.2 s and nothing covered at 123.6 s, with 7108 judgements, against 73.0 s, 74.8 s and 4260 with both off.
 
 | Scene | Off | On |
 |---|---|---|
@@ -338,6 +342,8 @@ The replays of the seventh live run measure the same with the switch off and on,
 | Clock-minute change: cover held, judgements | 1.84 s, 114 | 1.84 s, 114 |
 
 The replay of D does not reach this change: counted at every look, no cover in it moved with content or was made where content went, and all of its covers were made for entries left unjudged. The busy page above is where it shows. (The clock minute measures 114 judgements at 2be53cd too; the 112 written above is from before the last change to that replay.)
+
+**The eleventh live run** (a19ef55, before the review's fixes and the second switch, against main, two runs each). After a long scroll on the busy page, the branch got under half covered 98 s and 68 s after the stop, main 150 s and 122 s; past that mark the two are within main's own spread. In all four runs the screen stayed fully covered for the first 60 to 90 s after the stop. The logs show the first 10 to 15 s going on the scroll's last frames, then one call a look for the covers made during the scroll (35 to 58 of them, one call over the area they were made in), at about 100 judgements a second, until the largest of them had its four rounds; the token budget was not empty for most of it. Covers judged on their own because a picture flagged under them nearly vanished on the branch (0 and 11 such calls after the stop, against 2,521 and 216). The start page did not clear within 240 s in either branch run (main's did); in all four runs nothing moved and nothing was flagged while it settled, which leaves this change's rules as on main there, and the replays of it measure the same with the switches off and on. What held it was covers of a window that had left the list, each judged by a call of its own given 0 or 1 judgement (about 10 such calls a look in one branch run, under 1 in main's).
 
 ## What is tested, and how
 
