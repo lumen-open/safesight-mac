@@ -416,6 +416,23 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
                 }.joined(separator: ",")
                 LabEventLog.shared.log("rechk d=\(id) n=\(rk.count) under2=\(rk.filter { $0.budget < 2 }.count) calls=[\(each)]")
             }
+            // Each group call of step 3b (the first 12): its area (frame pixels), its entries and how many of them lie over any
+            // of its covers, the judgements it was given and made, and of the entries over its largest cover how many are in
+            // that cover's round after it ("v": its count rose). Rectangles and counts only.
+            let groups = rk.filter { $0.kind == .group }
+            if !groups.isEmpty {
+                let each = groups.prefix(12).map { c in
+                    let a = c.area.map { "\($0.x),\($0.y),\($0.w),\($0.h)" } ?? "-"
+                    return "\(a):\(c.entries):\(c.entriesOver):\(c.budget):\(c.spent):\(c.fill)/\(c.fillOf)\(c.voted ? "v" : "")"
+                }.joined(separator: ";")
+                LabEventLog.shared.log("rgrp d=\(id) n=\(groups.count) calls=[\(each)]")
+            }
+            // The covers of windows that left the list: calls made for them, how many could afford no entry (judged none
+            // and left one unjudged), how many waited for their turn instead, and what the cover whose turn it is was given.
+            let gone = rk.filter { $0.kind != .group && $0.reason == .missing }, gl = p.lastGone
+            if !gone.isEmpty || gl.skipped > 0 {
+                LabEventLog.shared.log("rgone d=\(id) calls=\(gone.count) short=\(gone.filter(\.short).count) skipped=\(gl.skipped) turn=\(gl.turnBudget.map { String($0) } ?? "-")")
+            }
         }
         #endif
         let judgeMs = (ended - start) * 1000, latencyMs = (ended - f.time) * 1000

@@ -417,22 +417,28 @@ struct ScrolledCoversTests {
         }
     }
 
-    /// `UsableCoversTests`' busy page (Safari under the Dock's display-sized window, 80 pictures and 32 lines of text a
-    /// screen, every third picture borderline, the virtual Mac's costs): opened, scrolled 8 rows a frame for 60 s, then
-    /// still. The scrolling is real (the page's pixels move), so covers follow it and copies are made where content went.
+    /// A busy page in Safari under the Dock's display-sized window, opened, scrolled, then still. With `live` (the
+    /// default), the live runs' page as their finder saw it (`UsableCoversTests.livePagePictures`: about 190 pictures a
+    /// screen, every word a picture, every tenth borderline, about 1,100 judgements a round), at the virtual Mac's cost per
+    /// judgement (`RuleJudge.vm`), scrolled 3 points a frame for 180 s as in the live runs; without it, the page these
+    /// tests were first written with (`pagePictures`: 80 pictures and 32 lines of text a screen, every third picture
+    /// borderline, about 270 judgements a round), scrolled 8 rows a frame for 60 s. The scrolling is real (the page's
+    /// pixels move), so covers follow it and copies are made where content went.
     /// Measured from the stop: when the display is first under half covered and when nothing is drawn, the judgements spent,
     /// and per look the covers held, the calls made and those of step 3b that judged one cover on its own.
-    static func busyPage(before: Bool) -> PageResult {
+    static func busyPage(before: Bool, live: Bool = true) -> PageResult {
         let u = UsableCoversTests()
-        var sim = u.pageSim()
+        var sim = u.pageSim(live: live)
         sim.p.rulesBeforeScrollCovers = before
         sim.p.rulesBeforeFlaggedOwnSize = before
         sim.full()
         _ = sim.settle(limit: 400)
         let open = sim.t
         sim.scroll(by: 0)
-        var dir = 8
-        while sim.t < open + 60 {
+        // The live runs scrolled 3 points a frame for 180 s (`live`); the page these tests were written with, 8 for 60 s.
+        let (step, seconds) = live ? (3, 180.0) : (8, 60.0)
+        var dir = step
+        while sim.t < open + seconds {
             if sim.offset + dir > 3000 - u.pageView.h || sim.offset + dir < 0 { dir = -dir }
             sim.scroll(by: dir)
         }
