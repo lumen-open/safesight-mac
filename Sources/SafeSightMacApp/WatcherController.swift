@@ -410,11 +410,11 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
             // covers it judged, and why a cover had a call of its own. Counts and kinds only. The first 24 calls in full, then
             // the totals.
             let rk = p.lastRechecks
-            if !rk.isEmpty || t.sampledOut > 0 {
+            if !rk.isEmpty {
                 let each = rk.prefix(24).map { c in
                     "\(c.kind.rawValue):\(c.budget):\(c.members)\(c.reason.map { ":" + $0.rawValue } ?? "")"
                 }.joined(separator: ",")
-                LabEventLog.shared.log("rechk d=\(id) n=\(rk.count) under2=\(rk.filter { $0.budget < 2 }.count) sampled=\(t.sampledOut) resting=\(t.coversResting) calls=[\(each)]")
+                LabEventLog.shared.log("rechk d=\(id) n=\(rk.count) under2=\(rk.filter { $0.budget < 2 }.count) calls=[\(each)]")
             }
         }
         #endif

@@ -62,8 +62,7 @@ import Testing
     /// minute still costs is mostly the full re-judge that was due anyway (measured: held 1.84 s and 112 judgements, against
     /// 13.2 s and 1556 before). The bound was 1.5 s, measured 1.0 s, when the replay's judge reported a call's entries in
     /// its order of work rather than the call's order and charged 4 judgements for a small piece; with both put right
-    /// (the app reports them in the call's order, and has no small-picture models) it measures 1.84 s with this change's
-    /// rules and with the rules before it alike.
+    /// (the app reports them in the call's order, and has no small-picture models) it measures 1.84 s.
     @Test func aClockMinuteCostsLittleAndItsCoverLiftsWithinTwoSeconds() {
         let m = Self.minute(before: false)
         #expect(m.coveredFor <= 2.5, "held for \(m.coveredFor) s")
@@ -71,8 +70,9 @@ import Testing
     }
 
     /// Run 7's launch had Safari open (session 2's screen, with run 7's status-item windows), not session 1's desktop: the
-    /// replay of the right screen is under half covered from 70.7 s with every tenth picture borderline (54 s with none,
-    /// 82 s with every third; live: 70 to 76 s), where the replay of session 1's desktop said 21 s.
+    /// replay of the right screen is under half covered from 80.0 s with every tenth picture borderline (live: 70 to 76 s),
+    /// where the replay of session 1's desktop said 21 s. (Before the replay's judge reported a call's entries in the call's
+    /// order and charged 2 judgements a piece, it said 70.7 s.)
     @Test func aStillScreenWithSafariFromLaunchTakesAboutAMinuteAsLive() {
         let r = LiveReplay(windows: Self.windows, pictures: VMSixScreen.pictures(safari: true, borderlineEvery: 10))
         r.start()
@@ -87,9 +87,8 @@ import Testing
     /// Run 7's launch, with Notification Center's window leaving the list at 12.4 s as it did live (from then on the live log
     /// shows 72 to 82 covers judged on their own each look, nearly all given 0 or 1 judgement). Returns when the display was
     /// first under half covered.
-    static func launch(before: Bool, shares: Bool = false, notificationCenterLeaves: Bool) -> Double {
+    static func launch(shares: Bool = false, notificationCenterLeaves: Bool) -> Double {
         let r = LiveReplay(windows: windows, pictures: VMSixScreen.pictures(safari: true, borderlineEvery: 10))
-        r.rulesBeforeJudgeOnce = before
         r.sharesIdenticalEntries = shares
         var changes = VMSixTrace.changes(VMSixTrace.sessionTwo)
         if notificationCenterLeaves { changes.append(ReplayChange(t: 12.4, rects: [], windows: windowsAtTheEnd)); changes.sort { $0.t < $1.t } }
@@ -98,33 +97,30 @@ import Testing
         return r.records.first { $0.share < 0.5 }?.t ?? .infinity
     }
 
-    /// Run 7's launch is no slower with these rules (measured 80.0 s, and 75.3 s with Notification Center's window leaving,
-    /// before and after; live: 70 to 76 s). With the founder's switch on (`Detector.sharesIdenticalEntries`: a cover's call
-    /// over exactly a picture judges it once), it clears sooner: 51.9 s and 66.8 s.
-    @Test(arguments: [false, true]) func theLaunchIsNoSlowerAndClearsSoonerWithSharingOn(notificationCenterLeaves: Bool) {
-        let before = Self.launch(before: true, notificationCenterLeaves: notificationCenterLeaves)
-        let after = Self.launch(before: false, notificationCenterLeaves: notificationCenterLeaves)
-        let shared = Self.launch(before: false, shares: true, notificationCenterLeaves: notificationCenterLeaves)
-        #expect(before >= 65, "before: under half from \(before) s")
-        #expect(after <= before + 1, "after: under half from \(after) s, before \(before) s")
-        #expect(shared <= before - 5 && shared <= (notificationCenterLeaves ? 72 : 60), "sharing on: under half from \(shared) s")
+    /// Run 7's launch, replayed: under half covered from 80.0 s, and 75.3 s with Notification Center's window leaving
+    /// (live: 70 to 76 s). With the founder's switch on (`Detector.sharesIdenticalEntries`: a cover's call over exactly a
+    /// picture judges it once), it clears sooner: 51.9 s and 66.8 s.
+    @Test(arguments: [false, true]) func theLaunchClearsSoonerWithSharingOn(notificationCenterLeaves: Bool) {
+        let off = Self.launch(notificationCenterLeaves: notificationCenterLeaves)
+        let shared = Self.launch(shares: true, notificationCenterLeaves: notificationCenterLeaves)
+        #expect(off >= 65 && off <= 85, "sharing off: under half from \(off) s")
+        #expect(shared <= off - 5 && shared <= (notificationCenterLeaves ? 72 : 60), "sharing on: under half from \(shared) s")
     }
 
     /// Run 7's busy page (scenario D): a page of thumbnails and text in Safari scrolls up and down, 6 pixels a frame at 30
     /// frames a second, for 120 s, then holds still. With the virtual Mac's cost per judgement (13.6 ms, its lab log) and a
     /// finder cost that lets a look make one window call while it scrolls, as live (0.4 ms per 10,000 pixels, a guess), the
     /// display is held about 0.96 covered while it scrolls and under half covered 84 s after it stops (live: 100 %, and
-    /// 96 s). This change does not shorten it in the replay (84.2 s before and after): the covers it leaves are judged again
-    /// by the call that made them, and lifting them waits for four rounds of that call's entries at about 70 judgements a
-    /// second. Optimised builds only (it takes minutes unoptimised).
+    /// 96 s). Sharing (`Detector.sharesIdenticalEntries`) does not shorten it (84.2 s off and on): the covers it leaves are
+    /// judged again by the call that made them, and lifting them waits for four rounds of that call's entries at about 70
+    /// judgements a second. Optimised builds only (it takes minutes unoptimised).
     @Test(.enabled(if: !LiveReplayTests.unoptimised, "run with -c release"), arguments: [false, true])
-    func aBusyPageThatStopsScrollingClearsNoLaterThanBefore(before: Bool) {
+    func aBusyPageThatStopsScrollingSettles(shares: Bool) {
         let area = PixelRect(x: 32, y: 180, w: 1920, h: 1220)
         let page = ReplayPage.thumbnails(area: area, height: 8000, borderlineEvery: 10)
         let r = LiveReplay(windows: Self.windowsAtTheEnd, pictures: VMSixScreen.pictures(safari: true, borderlineEvery: 10).filter { !$0.rect.intersects(area) })
-        r.rulesBeforeJudgeOnce = before
+        r.sharesIdenticalEntries = shares
         r.judge.msPerJudgement = 13.6; r.judge.finderMsPer10kPixels = 0.4
-        r.sampledLookScale = 2.7
         r.page = page; r.showPage(page, offset: 0)
         let s = r.settle(), t0 = s + 20, stop = t0 + 120
         r.run(until: stop + 120, changes: page.scrolling(from: t0, to: stop))
@@ -135,18 +131,15 @@ import Testing
     }
 
     /// Run 7's animated page (scenario E): Safari's page loads, then a 900x506-point canvas on it draws a new frame 30 times a
-    /// second for 30 s. Replayed, the canvas is not wholly under plain covers: the parts of it judged clean in a frame are
-    /// in sight until the next, and the rest is under slice-sized covers and blurs. So every frame is judged, before and
-    /// after (content changing wholly under plain covers is judged about once a second, `changingUnderCover`, and that
-    /// never happens here). Measured: 0.75 covered on average, the same before and after.
-    /// Optimised builds only.
+    /// second for 30 s. Replayed, the canvas is judged at every frame; the parts of it judged clean in a frame are in sight
+    /// until the next, and the rest is under slice-sized covers and blurs. Measured: 0.75 covered on average, with sharing
+    /// (`Detector.sharesIdenticalEntries`) off and on. Optimised builds only.
     @Test(.enabled(if: !LiveReplayTests.unoptimised, "run with -c release"), arguments: [false, true])
-    func anAnimatedCanvasCostsNoMoreAndCoversAsBefore(before: Bool) {
+    func anAnimatedCanvasCoversAboutItsOwnArea(shares: Bool) {
         let safari = PixelRect(x: 0, y: 180, w: 2048, h: 1236), canvas = PixelRect(x: 120, y: 260, w: 1800, h: 1012)
         let r = LiveReplay(windows: Self.windowsAtTheEnd, pictures: VMSixScreen.pictures(safari: true, borderlineEvery: 10).filter { !$0.rect.intersects(safari) })
-        r.rulesBeforeJudgeOnce = before
+        r.sharesIdenticalEntries = shares
         r.judge.msPerJudgement = 13.6
-        r.sampledLookScale = 2.7
         r.canvas = ReplayCanvas(area: canvas)
         let s = r.settle(), t0 = s + 5, stop = t0 + 31
         var changes = [ReplayChange(t: t0, rects: [safari])]

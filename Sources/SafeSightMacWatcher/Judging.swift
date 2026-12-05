@@ -109,10 +109,6 @@ public struct PipelineTimings: Sendable, Equatable {
     public var leftForLater = 0
     /// Covers judged on their own, over their whole rectangle (not all on show as their window's).
     public var rechecks = 0
-    /// Changed parts not judged in this look because they keep changing under plain covers (`DisplayPipeline`, judged
-    /// about once a second until they hold still), and covers over them not judged again in it.
-    public var sampledOut = 0
-    public var coversResting = 0
     public init() {}
 
     static func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }

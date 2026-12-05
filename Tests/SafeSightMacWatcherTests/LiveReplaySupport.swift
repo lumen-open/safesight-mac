@@ -479,11 +479,6 @@ final class LiveReplay {
     /// constant part of a look's time (about 13 ms for a look at a still screen, 50 ms for a frame with new pixels), with
     /// the sixth run's code. It is charged before the look's first call, so it counts against the look's time limit.
     var lookMs = 13.0, newPixelsMs = 50.0
-    /// For looks that left every changed part out and made no call: their own time measured on the machine running the
-    /// replay, times this (nil: charged `newPixelsMs` as any look). The virtual Mac's looks took about 2.7 times this
-    /// Mac's (50 ms against 18.6 ms for a frame with new pixels, with the sixth run's code); a guess for these looks.
-    var sampledLookScale: Double?
-    var sampledLookMs: [Double] = []
     /// When the judging queue is free again.
     var freeAt = 0.0
     var mailbox = FrameMailbox()
@@ -561,11 +556,6 @@ final class LiveReplay {
         }
     }
 
-    /// The pipeline's rules before judging the same evidence once.
-    var rulesBeforeJudgeOnce: Bool {
-        get { p.rulesBeforeJudgeOnce }
-        set { p.rulesBeforeJudgeOnce = newValue }
-    }
     /// The judge's sharing of identical entries (`Detector.sharesIdenticalEntries`; off, as in the app).
     var sharesIdenticalEntries: Bool {
         get { judge.sharesIdenticalEntries }
@@ -624,15 +614,8 @@ final class LiveReplay {
         let look = p.runSerial != runs0
         if look { rechecks.append((t, p.lastRechecks)) }
         var ms = Double(judge.clockNs - c0) / 1e6
-        // A look that made no call still took its own time; a frame that made no look took none. A look that left every
-        // changed part out (`PipelineTimings.sampledOut`) and made no call skipped the finder and the motion search: it is
-        // charged its own time measured here, scaled by `sampledLookScale`, when that is set.
-        let sampledOnly = look && judge.calls == calls0 && p.lastTimings.sampledOut > 0
-        if look, sampledOnly, let k = sampledLookScale {
-            let own = Double(DispatchTime.now().uptimeNanoseconds - real0 - (judge.realNs - judgeReal0)) / 1e6
-            ms += own * k
-            sampledLookMs.append(own)
-        } else if look { ms += judge.lookOverheadMs }
+        // A look that made no call still took its own time; a frame that made no look took none.
+        if look { ms += judge.lookOverheadMs }
         judge.lookOverheadMs = 0
         busyMs += ms
         freeAt = t + ms / 1000
