@@ -87,9 +87,10 @@ import Testing
     /// Run 7's launch, with Notification Center's window leaving the list at 12.4 s as it did live (from then on the live log
     /// shows 72 to 82 covers judged on their own each look, nearly all given 0 or 1 judgement). Returns when the display was
     /// first under half covered.
-    static func launch(before: Bool, notificationCenterLeaves: Bool) -> Double {
+    static func launch(before: Bool, shares: Bool = false, notificationCenterLeaves: Bool) -> Double {
         let r = LiveReplay(windows: windows, pictures: VMSixScreen.pictures(safari: true, borderlineEvery: 10))
         r.rulesBeforeJudgeOnce = before
+        r.sharesIdenticalEntries = shares
         var changes = VMSixTrace.changes(VMSixTrace.sessionTwo)
         if notificationCenterLeaves { changes.append(ReplayChange(t: 12.4, rects: [], windows: windowsAtTheEnd)); changes.sort { $0.t < $1.t } }
         r.start()
@@ -97,14 +98,16 @@ import Testing
         return r.records.first { $0.share < 0.5 }?.t ?? .infinity
     }
 
-    /// Judging the same evidence once clears run 7's launch sooner: a cover's call over exactly a picture judges it once.
-    /// Measured: 80.0 s before, 51.9 s after; with Notification Center's window leaving, 75.3 s and 66.8 s (live: 70 to 76 s).
-    @Test(arguments: [false, true]) func judgingTheSameEvidenceOnceClearsTheLaunchSooner(notificationCenterLeaves: Bool) {
+    /// Run 7's launch is no slower with these rules (measured 80.0 s, and 75.3 s with Notification Center's window leaving,
+    /// before and after; live: 70 to 76 s). With the founder's switch on (`Detector.sharesIdenticalEntries`: a cover's call
+    /// over exactly a picture judges it once), it clears sooner: 51.9 s and 66.8 s.
+    @Test(arguments: [false, true]) func theLaunchIsNoSlowerAndClearsSoonerWithSharingOn(notificationCenterLeaves: Bool) {
         let before = Self.launch(before: true, notificationCenterLeaves: notificationCenterLeaves)
         let after = Self.launch(before: false, notificationCenterLeaves: notificationCenterLeaves)
+        let shared = Self.launch(before: false, shares: true, notificationCenterLeaves: notificationCenterLeaves)
         #expect(before >= 65, "before: under half from \(before) s")
-        #expect(after <= before - 5, "after: under half from \(after) s, before \(before) s")
-        #expect(after <= (notificationCenterLeaves ? 72 : 60), "after: under half from \(after) s")
+        #expect(after <= before + 1, "after: under half from \(after) s, before \(before) s")
+        #expect(shared <= before - 5 && shared <= (notificationCenterLeaves ? 72 : 60), "sharing on: under half from \(shared) s")
     }
 
     /// Run 7's busy page (scenario D): a page of thumbnails and text in Safari scrolls up and down, 6 pixels a frame at 30

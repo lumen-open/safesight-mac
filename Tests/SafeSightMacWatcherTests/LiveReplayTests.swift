@@ -359,13 +359,6 @@ enum VMSixTrace {
     /// its own 1% of the display; from about 70 s, what waits in its window past `KEPT_WHILE_JUDGED_AGAIN` to be judged
     /// again is covered as well: 8% of the display (before the fixes: 14%). Saving energy covers more, never shows sooner.
     /// With the Dock busy as well, at most 4% of the display is covered on average (before: 0.55).
-    ///
-    /// Started 5 s after the desktop settles, one cover's call over the picture beside the strip, 15 s in, is given 5
-    /// judgements where the picture's entries cost 6 each (judging the same evidence once spent a little less earlier,
-    /// and the budget comes in with time). Left unjudged, the picture stays covered, its cover joins the strip's, and the
-    /// strip's calls from then on reach over both: 3.7% of the display, 0.40 of a core. With the rules before, what is
-    /// covered later varies with the start time in the same way (`theStripAtEightStartTimes`). Here: at most 4% in the first
-    /// minute, at most 0.45 of a core.
     @Test func aStripOfNewContentCoversItselfThenWhatWaitsPastTheLimit() {
         let (r, s) = Self.settledDesktop()
         let t0 = s + 5
@@ -374,9 +367,9 @@ enum VMSixTrace {
         let most = r.records.filter { $0.t >= t0 && $0.t < t0 + 60 }.map(\.earlyShare).max() ?? 1
         let later = r.records.filter { $0.t >= t0 }.map(\.earlyShare).max() ?? 1
         let cpu = r.judgingCPU(t0 + 5, t0 + 140)
-        #expect(most <= 0.04, "covered at most \(most) in the first minute against its own \(own)")
+        #expect(most <= 1.5 * own, "covered at most \(most) in the first minute against its own \(own)")
         #expect(later <= 0.09, "and at most \(later) later")
-        #expect(cpu <= 0.45, "judging: \(cpu) of a core (the detector's own cost for a new strip a second)")
+        #expect(cpu <= 0.3, "judging: \(cpu) of a core (the detector's own cost for a new strip a second)")
 
         let (b, s2) = Self.settledDesktop()
         let t1 = s2 + 60
@@ -386,16 +379,21 @@ enum VMSixTrace {
         #expect(mean <= 0.04, "with the Dock busy: \(mean) on average")
     }
 
-    /// The strip of new content started at eight times after the desktop settles (3 to 7 s), as most outcomes depend on
-    /// when its calls fall against the budget coming in. Measured (first minute, later, judging): the median start covers
-    /// its own 1%, then 3.7%, at 0.26 of a core; two starts of the eight cover 2.4% and 3.7% in the first minute at 0.32
-    /// and 0.40 of a core; at worst 11.5% later. Before (`rulesBeforeJudgeOnce`): 1%, then 6.3%, at 0.24; at worst 11.5%
-    /// later. The median start is held to the bounds above; every start to 4%, 12% and half a core. Optimised builds only.
-    @Test(.enabled(if: !Self.unoptimised, "run with -c release")) func theStripAtEightStartTimes() {
+    /// With the founder's switch on (`Detector.sharesIdenticalEntries`), the strip of new content started at eight times
+    /// after the desktop settles (3 to 7 s), as most outcomes depend on when its calls fall against the budget coming in.
+    /// At two starts of the eight, one cover's call over the picture beside the strip is a judgement short of that
+    /// picture's entries (sharing spent a little less earlier, and the budget comes in with time); the picture stays
+    /// covered, its cover joins the strip's, and the strip's calls reach over both. Measured (first minute, later,
+    /// judging): the median start covers its own 1%, then 3.7%, at 0.26 of a core; those two cover 2.4% and 3.7% in the
+    /// first minute at 0.32 and 0.40 of a core; at worst 11.5% later. Off: 1%, then 6.3%, at 0.24, and at every start 1%
+    /// in the first minute. The median start is held to the bounds above; every start to 4%, 12% and half a core.
+    /// Optimised builds only.
+    @Test(.enabled(if: !Self.unoptimised, "run with -c release")) func theStripAtEightStartTimesWithSharingOn() {
         let own = Double(Self.strip.w * Self.strip.h) / Double(VMSixScreen.width * VMSixScreen.height)
         var most: [Double] = [], later: [Double] = [], cpu: [Double] = []
         for d in [3.0, 4.0, 5.0, 5.1, 5.25, 5.5, 6.0, 7.0] {
             let (r, s) = Self.settledDesktop()
+            r.sharesIdenticalEntries = true
             let t0 = s + d
             r.run(until: t0 + 140, changes: Self.stripFrames(from: t0, states: nil))
             most.append(r.records.filter { $0.t >= t0 && $0.t < t0 + 60 }.map(\.earlyShare).max() ?? 1)

@@ -45,8 +45,9 @@ final class ReplayJudge: Judging {
     /// A piece costs 2 judgements (the two family models), small or not: the app's model bundle has no small-picture models
     /// (students). The seventh run's replay charged 4 for small pieces, reading the live calls' even counts as students.
     func cost(_ r: PixelRect, pieces: Int) -> Int { pieces * 2 }
-    /// The rules before this change kept entries over the same rectangle apart (a whole pass over exactly a picture).
-    var rulesBeforeJudgeOnce = false
+    /// As `Detector.sharesIdenticalEntries` (off, as in the app): entries over the same rectangle, in the same pieces, share
+    /// one key and outcome (a whole pass over exactly a picture).
+    var sharesIdenticalEntries = false
 
     init(width: Int, height: Int, pictures: [Picture]) {
         self.width = width; self.height = height
@@ -61,6 +62,7 @@ final class ReplayJudge: Judging {
         serialChange += 1
         let s = state ?? (UInt64(1) << 40 | serialChange)
         guard let c = r.clamped(width: width, height: height), c.w > 0, c.h > 0 else { return }
+        if let pv = pageView, pv.area.intersects(c) { pageView = nil }
         for by in (c.y / Self.block)...((c.maxY - 1) / Self.block) {
             for bx in (c.x / Self.block)...((c.maxX - 1) / Self.block) { blockState[by * cols + bx] = s }
         }
@@ -82,9 +84,17 @@ final class ReplayJudge: Judging {
         var x = v
         for _ in 0..<8 { h ^= x & 0xFF; h = h &* 0x100000001B3; x >>= 8 }
     }
+    /// A scrolled page on screen: its area and how far it is scrolled. A rectangle wholly inside it shows the page's pixels
+    /// at its place on the page, wherever that is on screen, so its content is that place (the detector's keys are the
+    /// pixels, not the place on screen): a slice that follows the scrolling sees what it saw before.
+    var pageView: (area: PixelRect, offset: Int)?
     /// The content of a rectangle (for whole passes and slices): its place and size and what each block in it shows.
     func content(_ r: PixelRect) -> UInt64 {
         var h: UInt64 = 0xCBF29CE484222325
+        if let pv = pageView, pv.area.intersection(r) == r {
+            Self.fnv(&h, 0x9A6E); Self.fnv(&h, UInt64(r.x)); Self.fnv(&h, UInt64(r.y - pv.area.y + pv.offset)); Self.fnv(&h, UInt64(r.w)); Self.fnv(&h, UInt64(r.h))
+            return h
+        }
         Self.fnv(&h, UInt64(r.x)); Self.fnv(&h, UInt64(r.y)); Self.fnv(&h, UInt64(r.w)); Self.fnv(&h, UInt64(r.h))
         guard let c = r.clamped(width: width, height: height), c.w > 0, c.h > 0 else { return h }
         for by in (c.y / Self.block)...((c.maxY - 1) / Self.block) {
@@ -120,10 +130,10 @@ final class ReplayJudge: Judging {
         }
         let thin = A.shortSide < Detector.thinBelow && max(A.w, A.h) > 2 * A.shortSide
         let W = thin ? Detector.grown(A, to: Detector.thinBelow, width: width, height: height) : A
-        // As the detector: an entry over exactly an earlier entry's rectangle, in the same pieces, shares its key and outcome
-        // (`rulesBeforeJudgeOnce` keeps them apart, as before).
+        // As the detector with `sharesIdenticalEntries`: an entry over exactly an earlier entry's rectangle, in the same
+        // pieces, shares its key and outcome (off, as in the app, they stay apart).
         func entry(_ r: PixelRect, _ pass: JudgePass, cost c: Int, samePieces: (PixelRect) -> Bool) -> Task {
-            if !rulesBeforeJudgeOnce, let t = out.first(where: { $0.rect == r && samePieces(r) }) {
+            if sharesIdenticalEntries, let t = out.first(where: { $0.rect == r && samePieces(r) }) {
                 return Task(key: t.key, rect: r, cost: t.cost, borderline: t.borderline, flag: t.flag, pass: pass)
             }
             return Task(key: Key(pass: pass, rect: r, content: content(r)), rect: r, cost: c, borderline: big(r), flag: false, pass: pass)
@@ -208,7 +218,9 @@ final class ReplayJudge: Judging {
             firstOf.insert(t.key)
             if seen[t.key] == nil { fresh.append(t) } else { again.append(t) }
         }
-        if let w = fresh.firstIndex(where: { $0.pass == .whole }), w > 1 { fresh.insert(fresh.remove(at: w), at: 1) }
+        // As the detector: the entry carrying the whole pass's key comes second (shared, that is the picture's entry).
+        let wholeKey = all.first { $0.pass == .whole }?.key
+        if let w = fresh.firstIndex(where: { $0.key == wholeKey }), w > 1 { fresh.insert(fresh.remove(at: w), at: 1) }
         again.sort { seen[$0.key]!.serial < seen[$1.key]!.serial }
         var judged: [Key: Bool] = [:]
         for t in fresh + again {
@@ -523,6 +535,7 @@ final class LiveReplay {
             }
         }
         judge.setBlocks(a, state: 1 << 42 | UInt64(s))
+        judge.pageView = (a, s)
         judge.pictures.removeAll { $0.id >= ReplayPage.firstID && $0.id < ReplayCanvas.firstID }
         for p in pg.pictures {
             let r = PixelRect(x: a.x + p.rect.x, y: a.y + p.rect.y - s, w: p.rect.w, h: p.rect.h)
@@ -548,10 +561,15 @@ final class LiveReplay {
         }
     }
 
-    /// The rules before judging the same evidence once, in the pipeline and in the judge alike.
+    /// The pipeline's rules before judging the same evidence once.
     var rulesBeforeJudgeOnce: Bool {
         get { p.rulesBeforeJudgeOnce }
-        set { p.rulesBeforeJudgeOnce = newValue; judge.rulesBeforeJudgeOnce = newValue }
+        set { p.rulesBeforeJudgeOnce = newValue }
+    }
+    /// The judge's sharing of identical entries (`Detector.sharesIdenticalEntries`; off, as in the app).
+    var sharesIdenticalEntries: Bool {
+        get { judge.sharesIdenticalEntries }
+        set { judge.sharesIdenticalEntries = newValue }
     }
     /// Step 3b's calls in each look (`DisplayPipeline.lastRechecks`), with the look's time.
     var rechecks: [(t: Double, calls: [DisplayPipeline.RecheckCall])] = []

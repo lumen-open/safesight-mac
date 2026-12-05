@@ -189,6 +189,27 @@ public final class DisplayPipeline {
     /// How long changes must have kept lying under plain covers before frames are left out, and how often one is judged then.
     static let changingUnderCoverFor: TimeInterval = 1
     static let sampleUnderCoverEvery: TimeInterval = 1
+    /// Rectangle tests and subtractions made by `wholly` so far (a count, for the tests).
+    var whollyOps = 0
+    /// Whether every point of `c` (bar slivers under half a point) lies in one or another of `rects`. Each piece of `c` not
+    /// yet accounted for looks for the next rectangle that reaches it, from where its parent piece found one; a piece that
+    /// none reaches ends the check at once (false). Only rectangles that reach `c` are looked at.
+    func wholly(_ c: CGRect, under rects: [CGRect]) -> Bool {
+        whollyOps += rects.count
+        // Top to bottom, then left to right: the pieces a cover leaves lie below it or beside it, so the next cover that
+        // reaches one is soon found.
+        let near = rects.filter { $0.intersects(c) }.sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
+        var stack: [(CGRect, Int)] = [(c, 0)]
+        while let (r, from) = stack.popLast() {
+            guard r.width >= 0.5 && r.height >= 0.5 else { continue }
+            var j = from
+            while j < near.count && !near[j].intersects(r) { j += 1; whollyOps += 1 }
+            guard j < near.count else { return false }
+            whollyOps += 1
+            for piece in [r].subtracting(near[j]) { stack.append((piece, j + 1)) }
+        }
+        return true
+    }
     /// Held covers (by index) already judged in this run by their window's own call.
     var talliedThisRun: Set<Int> = []
     /// One call step 3b made in the last look: counts only, for the lab event log and the tests.
@@ -428,6 +449,8 @@ public final class DisplayPipeline {
     public func cover(because cause: FaultCause, until generation: Int? = nil) -> CoverPlan {
         if let g = generation { requiredGeneration = max(requiredGeneration, g) }
         judged = false
+        // Content that kept changing under covers is judged at every frame again from the next judgement on.
+        changingUnderCover = [:]
         // A display that cannot be judged has no hole: a prompt's own pixels could not be judged either.
         lastBase = nil
         lastPlan = .covered(display, because: cause)
@@ -441,7 +464,7 @@ public final class DisplayPipeline {
         lastBounds = [:]; overloadSince = [:]; hot = []; contentOffset = [:]; rowCache = [:]; lastFrameTime = nil
         judgedGeneration = nil; lastDirtyCheck = nil; checkBase = nil; reportedSince = []; secondChecksDue = false; secondChecksUntil = nil
         promptJudged = []; lastBase = nil; promptCoverFirst = [:]; promptPictures = [:]; promptLookDue = false
-        promptChangedSince = [:]; promptFloorAt = [:]; promptJudgedArea = [:]
+        promptChangedSince = [:]; promptFloorAt = [:]; promptJudgedArea = [:]; changingUnderCover = [:]
         cover(because: .notYetJudged)
     }
 
@@ -681,7 +704,7 @@ public final class DisplayPipeline {
             for t in promptWide { areas += visible[t] ?? [] }
         }
         // What was left unjudged before this look (work left over, failures to judge again, a window turned hot).
-        let pendingBefore = pending
+        let pendingBefore = pending, faultBefore = faultPending
         pending = []
         faultPending = []
         dueAgain = []
@@ -741,7 +764,6 @@ public final class DisplayPipeline {
         if !rulesBeforeJudgeOnce {
             changingUnderCover = changingUnderCover.filter { fresh.contains($0.key) }
             if judged && dirty != nil {
-                func none(_ rs: [CGRect]) -> Bool { rs.allSatisfy { $0.width < 0.5 || $0.height < 0.5 } }
                 var plain: [JudgeTarget: [CGRect]] = [:]
                 for h in held where !h.whole && h.missingSince == nil {
                     guard case .plain = h.kind, let g = fullRect(h, snapshot, visible) else { continue }
@@ -749,15 +771,17 @@ public final class DisplayPipeline {
                 }
                 for p in parts where fresh.contains(p.target) {
                     let t = p.target
-                    let under = !hot.contains(t) && !promptTargets.contains(t) && promptCoverFirst[t] == nil && !moved.contains { $0.0 == t }
+                    // (A prompt's own covers, `promptCoverFirst`, exist only for prompts: excluded with them.)
+                    let under = !hot.contains(t) && !promptTargets.contains(t) && !moved.contains { $0.0 == t }
                         && p.changed.allSatisfy { r in
                             // Every point of it, where its window shows, changed in this frame and lies under one plain cover or
                             // another of that window. A part that also holds anything else to judge (work left over that did not
-                            // change now, covers judged again, a full re-judge) is judged as usual.
+                            // change now, covers judged again, a full re-judge) is judged as usual. What changed is checked
+                            // first; then only the covers that reach it.
                             p.visible.allSatisfy { v in
                                 let c = r.intersection(v)
                                 guard c.hasArea else { return true }
-                                return none((plain[t] ?? []).reduce([c]) { $0.subtracting($1) }) && none(changedAreas.reduce([c]) { $0.subtracting($1) })
+                                return wholly(c, under: changedAreas) && wholly(c, under: plain[t] ?? [])
                             }
                         }
                     guard under else { changingUnderCover[t] = nil; continue }
@@ -1044,9 +1068,11 @@ public final class DisplayPipeline {
             // Left out of this look (`changingUnderCover`): judged at a later look, as work left over.
             if sampledOut.contains(p.target) {
                 // Each rectangle once: the part holds what was left over before, which would otherwise pile up look by look.
+                // Work left over because a model failed stays marked so (`faultPending`).
                 for r in p.changed where !pending.contains(where: { $0.insetBy(dx: -0.01, dy: -0.01).contains(r) }) {
                     pending.removeAll { r.insetBy(dx: -0.01, dy: -0.01).contains($0) }
                     pending.append(r)
+                    if faultBefore.contains(where: { $0.intersects(r) }) { faultPending.append(r) }
                 }
                 timing.sampledOut += 1
                 continue
@@ -1261,7 +1287,11 @@ public final class DisplayPipeline {
         // Covers of a window left out of this look (`sampledOut`) whose content changed in this frame are not judged again in
         // it either: the change started their count again, so a clean judgement now could take it to one, never to a lift.
         // They are judged with their window, about once a second, and at every look once their content holds still.
-        let resting = waiting.filter { sampledOut.contains(held[$0].target) && held[$0].stillSince == now && held[$0].clean == 0 }
+        // Only covers whose own pixels changed in this frame: a piece split or copied in the last look over pixels that held
+        // still is judged as any other.
+        let resting = waiting.filter { i in
+            sampledOut.contains(held[i].target) && held[i].clean == 0 && (fullRect(held[i], snapshot, visible).map(coverChanged) ?? false)
+        }
         countedInside.formUnion(resting)
         timing.coversResting = resting.count
         let fulls = held.map { fullRect($0, snapshot, visible) }
@@ -1601,9 +1631,9 @@ public final class DisplayPipeline {
     /// The rules of the seventh live run (`LiveReplayRunSevenTests`). True turns off judging a group of covers that stand
     /// in a small corner of its call's area over their own box (`groupShrinksBelow`, step 3b).
     var rulesBeforeRunSeven = false
-    /// The rules before judging the same evidence once (this change): true turns off, together, slices of a display-sized
-    /// window anchored to the display (`sliceAnchor`), and judging content that keeps changing under plain covers about
-    /// once a second (`changingUnderCover`). (The detector's sharing of one entry between a picture and a whole pass over exactly its rectangle is not switched here.)
+    /// The rules before judging the same evidence once (this change): true turns off judging content that keeps changing
+    /// under plain covers about once a second (`changingUnderCover`). (The detector's sharing of one entry between a
+    /// picture and a whole pass over exactly its rectangle has its own switch, `Detector.sharesIdenticalEntries`.)
     var rulesBeforeJudgeOnce = false
 
     /// Where the window list changed between two looks (global points): the old and new bounds of every window that opened,
@@ -1839,27 +1869,14 @@ public final class DisplayPipeline {
         return items
     }
 
-    /// The slice grid's anchor for a target: its origin, plus how far its content has scrolled.
-    ///
-    /// A target the size of the display or larger (the display surface; Notification Center's and the Dock's windows on
-    /// macOS 26, in front of every app) has its grid anchored to the display, without the scrolling: such a window holds
-    /// every app's content, and its scrolling offset moved with any part of the screen that scrolled, so the slices of
-    /// every part that held still got new keys (and new clean checks, and new covers) at each scroll. A page scrolling in
-    /// it gets new slices at each step either way. (`rulesBeforeJudgeOnce`: anchored as any window.)
+    /// The slice grid's anchor for a target: its origin, plus how far its content has scrolled. This holds for a window
+    /// the size of the display too (Notification Center's and the Dock's on macOS 26, in front of every app, so a page
+    /// scrolling in Safari scrolls in theirs): anchored to the display instead, the slices of a scrolled page got new keys
+    /// at every step, and after a long scroll the screen stayed covered far longer (eighth live run).
     func sliceAnchor(_ t: JudgeTarget, _ snapshot: WindowSnapshot, _ map: CaptureMap) -> SliceAnchor {
-        if !rulesBeforeJudgeOnce, displaySized(t, snapshot) {
-            let o = map.pixelPoint(global: display.bounds.origin)
-            return SliceAnchor(x: Int(o.x.rounded()), y: Int(o.y.rounded()))
-        }
         let o = map.pixelPoint(global: origin(of: t, snapshot))
         let off = contentOffset[t] ?? Translation(dx: 0, dy: 0)
         return SliceAnchor(x: Int(o.x.rounded()) + off.dx, y: Int(o.y.rounded()) + off.dy)
-    }
-
-    /// True for the display surface, and for a window whose bounds hold the whole display.
-    func displaySized(_ t: JudgeTarget, _ snapshot: WindowSnapshot) -> Bool {
-        if case .surface = t { return true }
-        return snapshot.bounds(of: t).map { $0.insetBy(dx: -0.5, dy: -0.5).contains(display.bounds) } ?? false
     }
 
     /// Finds content that moved by a translation in each changed part, and moves the covers over it. A cover
