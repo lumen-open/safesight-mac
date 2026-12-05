@@ -222,6 +222,28 @@ public final class DisplayPipeline {
         public var budget: Int
         public var members: Int
         public var reason: Reason? = nil
+        /// The call's area (frame pixels), its entries, those of them over any of the covers it was made for, and the
+        /// judgements it made (for the lab event log and the tests).
+        public var area: PixelRect? = nil
+        public var entries = 0, entriesOver = 0, spent = 0
+        /// Of the entries over those covers: shown as judged earlier (`judgedEarlier` or `rejudgeDue`, which no round
+        /// counts) and left unjudged (`overload`). And what the first entry the budget did not reach would have cost.
+        public var earlier = 0, unjudged = 0, nextCost = 0
+        /// Of the entries over its largest cover (a group call) or its cover (a call of its own), how many are in that
+        /// cover's round after it, and whether the cover's count rose.
+        public var fill = 0, fillOf = 0, voted = false
+        /// Judged no entry and left one unjudged: given less than the cheapest entry it had not yet (cache hits are free).
+        public var short = false
+        mutating func note(_ v: FrameVerdict, map: CaptureMap, over: (CGRect) -> Bool) {
+            for e in v.regions where over(map.toGlobal(e.rect)) {
+                switch e.reason {
+                case .judgedEarlier, .rejudgeDue: earlier += 1
+                case .overload: unjudged += 1
+                default: break
+                }
+            }
+            nextCost = v.nextCost
+        }
     }
     public private(set) var lastRechecks: [RecheckCall] = []
     /// Pictures clearly clean so far are waiting for their remaining clean checks (`VerdictCache.CLEAN_CHECKS`, three), which
@@ -419,6 +441,35 @@ public final class DisplayPipeline {
     }
 
     /// Every held cover as "target rect whole/kind clean", for the lab tools (geometry and counts only).
+    /// Every held cover as it stood after the last look, for the lab event log: where it last stood on screen (global
+    /// points), its window, its clean count and round, and its marks. Rectangles, counts and marks only.
+    public struct HeldState: Sendable, Equatable {
+        public var rect: CGRect?
+        public var window: Int?
+        public var kind: String
+        public var clean: Int, round: Int
+        /// Seconds since what it hides last changed (nil: not yet set).
+        public var stillFor: TimeInterval?
+        /// g: its window left the list; f: found flagged where it stands now; e: ever flagged; o: made for entries left
+        /// unjudged; m: made where moved content went; s: a scrolled copy merged into it; c: has a call to be judged by.
+        public var marks: String
+    }
+    public func heldStates(now: TimeInterval) -> [HeldState] {
+        held.map { h in
+            var w: Int?
+            if case let .window(n, _) = h.target { w = Int(n) }
+            var m = ""
+            if h.missingSince != nil { m += "g" }
+            if h.flaggedAt != nil { m += "f" }
+            if h.everFlagged { m += "e" }
+            if h.fromOverload { m += "o" }
+            if h.fromMotion { m += "m" }
+            if h.scrolledInto { m += "s" }
+            if h.call != nil { m += "c" }
+            return HeldState(rect: h.lastGlobal, window: w, kind: h.whole ? "whole" : (h.kind == .plain ? "plain" : "blur"),
+                             clean: h.clean, round: h.round.count, stillFor: h.stillSince.map { now - $0 }, marks: m)
+        }
+    }
     public var heldLines: [String] {
         held.map { h in
             let t: String
@@ -1335,7 +1386,6 @@ public final class DisplayPipeline {
             timing.calls += 1; timing.judgements += v.judgements; timing.overloaded += v.overloaded
             timing.rechecks += 1
             checked += 1
-            lastRechecks.append(RecheckCall(kind: .group, budget: budget, members: members.count))
             // Served only when it could judge something: one given nothing keeps its place at the front.
             if budget > 0 { originServed[key] = runSerial }
             if judged { afterAgain(key, given: budget, v) }
@@ -1343,14 +1393,24 @@ public final class DisplayPipeline {
             if judged { bucket.spend(v.judgements) }
             share(v, target: key.target, map: map, except: nil, skipping: Set(members))
             markMovedIfFlagged(v, target: key.target, map: map, skipping: Set(members), snapshot, visible)
+            // For the lab event log: the call's entries over its covers, and how far it took its largest cover's round.
+            let memberRects = members.compactMap { fulls[$0] }
+            let largest = members.filter { fulls[$0] != nil }.max { fulls[$0]!.width * fulls[$0]!.height < fulls[$1]!.width * fulls[$1]!.height }
+            var record = RecheckCall(kind: .group, budget: budget, members: members.count, area: key.area, entries: v.regions.count,
+                                     entriesOver: v.regions.filter { e in let r = map.toGlobal(e.rect); return memberRects.contains { $0.intersects(r) } }.count,
+                                     spent: v.judgements, short: v.judgements == 0 && v.nextCost > 0)
+            record.note(v, map: map) { r in memberRects.contains { $0.intersects(r) } }
             for i in members {
                 countedInside.insert(i)
                 guard let g = fulls[i] else { continue }
-                if tally(i, v, over: g, map: map, img: img) == .flagged {
+                let result = tally(i, v, over: g, map: map, img: img)
+                if result == .flagged {
                     held[i].flaggedWhen = now
                     held[i].flaggedAt = g
                 }
+                if i == largest { (record.fill, record.fillOf) = roundFill(i, v, over: g, map: map, voted: result == .vote); record.voted = result == .vote }
             }
+            lastRechecks.append(record)
         }
         originServed = originServed.filter { origins[$0.key] != nil }
         prevOrigins = Set(origins.keys)
@@ -1390,19 +1450,26 @@ public final class DisplayPipeline {
                 timing.calls += 1; timing.judgements += v.judgements; timing.overloaded += v.overloaded
                 timing.rechecks += 1
                 checked += 1
-                lastRechecks.append(RecheckCall(kind: kind, budget: budget, members: 1, reason: why))
+                var record = RecheckCall(kind: kind, budget: budget, members: 1, reason: why, area: area, entries: v.regions.count,
+                                         entriesOver: v.regions.filter { map.toGlobal($0.rect).intersects(g) }.count, spent: v.judgements,
+                                         short: v.judgements == 0 && v.nextCost > 0)
+                record.note(v, map: map) { $0.intersects(g) }
                 if turn != movedFirst && !turnTaken { inTurn += 1; turnTaken = true }
                 if judged { afterAgain(callKey, given: budget, v) }
                 noteSecondChecks(v, now: now)
                 if judged { bucket.spend(v.judgements) }
                 share(v, target: held[i].target, map: map, except: i)
                 markMovedIfFlagged(v, target: held[i].target, map: map, skipping: [i], snapshot, visible)
-                if tally(i, v, over: g, map: map, img: img) == .flagged {
+                let result = tally(i, v, over: g, map: map, img: img)
+                if result == .flagged {
                     if held[i].flaggedAt != g || now - (held[i].flaggedWhen ?? now) >= Register.RECHECK_FLAGGED_EVERY { held[i].flaggedWhen = now }
                     held[i].flaggedAt = g
                 } else {
                     held[i].flaggedAt = nil
                 }
+                (record.fill, record.fillOf) = roundFill(i, v, over: g, map: map, voted: result == .vote)
+                record.voted = result == .vote
+                lastRechecks.append(record)
                 // Every other cover of the same window that lies wholly inside this call is counted by it too, as a call over a
                 // window's changed area counts the covers it spans (`countCleanJudgements`): the call judged every pixel each of
                 // them hides, and only its entries over each one count. They are not judged again on their own in this look.
@@ -2085,6 +2152,13 @@ public final class DisplayPipeline {
     /// entries left unjudged, or shown as judged earlier, do not. When every entry over it now is in its round, that is one
     /// clean judgement of every pixel it hides (SD-230): its count goes up and a new round starts. With budget enough for
     /// all of them in one call, this is exactly one clean judgement per call, as before.
+    /// For the lab event log: of a call's entries over cover `i` (at `g`), how many are in its round after `tally` (all of
+    /// them once it voted), and how many there are. Reads only.
+    func roundFill(_ i: Int, _ v: FrameVerdict, over g: CGRect, map: CaptureMap, voted: Bool) -> (Int, Int) {
+        let over = v.regions.filter { map.toGlobal($0.rect).intersects(g) }
+        return (voted ? over.count : over.filter { held[i].round.contains(EntryKey(pass: $0.pass, rect: $0.rect)) }.count, over.count)
+    }
+
     func tally(_ i: Int, _ v: FrameVerdict, over g: CGRect, map: CaptureMap, img: RGBAImage) -> Tally {
         if markIfFlagged(i, v, over: g, map: map) { return .flagged }
         let over = v.regions.filter { map.toGlobal($0.rect).intersects(g) }
