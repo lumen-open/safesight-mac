@@ -14,8 +14,9 @@ final class LabEventLog: @unchecked Sendable {
     private let queue = DispatchQueue(label: Identifiers.Queue.labLog, qos: .userInitiated)
     private var handle: FileHandle?
     private var buffer: [String] = []
-    /// The log stops growing at this size (a last line says so).
-    static let maxBytes = 64 << 20
+    /// The log stops growing at this size (a last line says so). 256 MB: listing every cover (`drawall`) while a busy
+    /// page scrolls (up to 2,666 covers a look in the twelfth live run) can add tens of megabytes to a run.
+    static let maxBytes = 256 << 20
     private var written = 0
     private let start = ProcessInfo.processInfo.systemUptime
     /// Lines wait at most this long before they are written (seconds).
@@ -85,5 +86,10 @@ final class LabEventLog: @unchecked Sendable {
     }
 
     static func rect(_ r: CGRect) -> String { String(format: "%.0f,%.0f,%.0f,%.0f", r.minX, r.minY, r.width, r.height) }
+    /// Every rectangle in the form `rect` writes, joined by ";" (whole points; integer formatting, as a plan can hold
+    /// thousands while a page scrolls).
+    static func allRects(_ rs: [CGRect]) -> String {
+        rs.map { r in "\(Int(r.minX.rounded())),\(Int(r.minY.rounded())),\(Int(r.width.rounded())),\(Int(r.height.rounded()))" }.joined(separator: ";")
+    }
 }
 #endif

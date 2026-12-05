@@ -64,9 +64,40 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
         LabEventLog.shared.log(plans.isEmpty ? "draw removed" : "draw " + plans.map { p in
             "d=\(p.display.id) items=\(p.items.count) plain=\(p.plainCount) whole=\(p.wholeDisplay?.rawValue ?? "-") covered=\(String(format: "%.3f", LabEventLog.coveredShare(p))) hole=\(presenter.lastHoles.field(display: p.display.id)) rects=\(p.items.prefix(12).map { LabEventLog.rect($0.rect) }.joined(separator: ";"))"
         }.joined(separator: " | "))
+        // The draw line lists 12 rectangles. When a display's plan has more, every one of them, on a line of its own,
+        // whenever that list differs from the last one written for the display (`LabEventLog.allRects`).
+        for p in plans where p.items.count > 12 {
+            let all = LabEventLog.allRects(p.items.map(\.rect))
+            if labDrawnAll[p.display.id] != all {
+                labDrawnAll[p.display.id] = all
+                LabEventLog.shared.log("drawall d=\(p.display.id) n=\(p.items.count) rects=\(all)")
+            }
+        }
+        for p in plans where p.items.count <= 12 { labDrawnAll[p.display.id] = nil }
+        if plans.isEmpty { labDrawnAll = [:] }
         #endif
         onDrawn?(plans)
     }
+    #if SAFESIGHTMAC_LAB
+    /// The last full list of rectangles written per display (`drawall`), on the main thread.
+    @MainActor private var labDrawnAll: [UInt32: String] = [:]
+    /// When each display's held covers were last written (`held`), and whether any were; under `labHeldLock`.
+    private var labHeldAt: [UInt32: (at: TimeInterval, any: Bool)] = [:]
+    private let labHeldLock = NSLock()
+    /// Whether to write the display's held covers now: once a second while any is held, and once when none is left.
+    private func labHeldDue(_ id: UInt32, now: TimeInterval, empty: Bool) -> Bool {
+        labHeldLock.lock(); defer { labHeldLock.unlock() }
+        let last = labHeldAt[id]
+        if empty {
+            guard last?.any == true else { return false }
+            labHeldAt[id] = (now, false)
+            return true
+        }
+        guard last == nil || last?.any == false || now - last!.at >= 1 else { return false }
+        labHeldAt[id] = (now, true)
+        return true
+    }
+    #endif
     /// Told on every timer tick that covers changes left waiting too long to be judged.
     @MainActor var onWaitingCover: (() -> Void)?
     /// Per display: the last frame's display and stream generation, and when it came; and frames captured by status.
@@ -415,6 +446,34 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
                     "\(c.kind.rawValue):\(c.budget):\(c.members)\(c.reason.map { ":" + $0.rawValue } ?? "")"
                 }.joined(separator: ",")
                 LabEventLog.shared.log("rechk d=\(id) n=\(rk.count) under2=\(rk.filter { $0.budget < 2 }.count) calls=[\(each)]")
+            }
+            // Each call of step 3b in full (the first 24 of each kind): its area (frame pixels), its entries and how many of
+            // them lie over its covers, of those how many were shown as judged earlier and how many left unjudged, the
+            // judgements it was given and made, what the first entry it could not afford would have cost, and of the entries
+            // over its largest cover (a group) or its cover how many are in that cover's round after it ("v": its count rose;
+            // "s": it could afford no entry). Calls of one cover also say why it had one. Rectangles and counts only.
+            func detail(_ c: DisplayPipeline.RecheckCall) -> String {
+                let a = c.area.map { "\($0.x),\($0.y),\($0.w),\($0.h)" } ?? "-"
+                return "\(a):\(c.entries):\(c.entriesOver):\(c.earlier):\(c.unjudged):\(c.budget):\(c.spent):\(c.nextCost):"
+                    + "\(c.fill)/\(c.fillOf)\(c.voted ? "v" : "")\(c.short ? "s" : "")"
+            }
+            let groups = rk.filter { $0.kind == .group }, own = rk.filter { $0.kind != .group }
+            if !groups.isEmpty {
+                LabEventLog.shared.log("rgrp d=\(id) n=\(groups.count) calls=[\(groups.prefix(24).map(detail).joined(separator: ";"))]")
+            }
+            if !own.isEmpty {
+                let each = own.prefix(24).map { "\($0.kind.rawValue):\(detail($0)):\($0.reason?.rawValue ?? "-")" }.joined(separator: ";")
+                LabEventLog.shared.log("rown d=\(id) n=\(own.count) calls=[\(each)]")
+            }
+            // Every held cover, once a second while any is held (and once when the last one goes): where it last stood
+            // (global points), its window, kind, clean count and round, seconds since what it hides last changed, and its
+            // marks (`DisplayPipeline.HeldState`). Rectangles, counts and marks only.
+            let states = p.heldStates(now: ended)
+            if labHeldDue(id, now: ended, empty: states.isEmpty) {
+                let each = states.map { h in
+                    "\(h.rect.map(LabEventLog.rect) ?? "-"):w\(h.window.map(String.init) ?? "-"):\(h.kind.prefix(1)):\(h.clean):\(h.round):\(h.stillFor.map { String(Int($0)) } ?? "-"):\(h.marks)"
+                }.joined(separator: ";")
+                LabEventLog.shared.log("held d=\(id) n=\(states.count) covers=[\(each)]")
             }
         }
         #endif
