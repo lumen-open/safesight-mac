@@ -87,9 +87,10 @@ import Testing
     /// Run 7's launch, with Notification Center's window leaving the list at 12.4 s as it did live (from then on the live log
     /// shows 72 to 82 covers judged on their own each look, nearly all given 0 or 1 judgement). Returns when the display was
     /// first under half covered.
-    static func launch(shares: Bool = false, notificationCenterLeaves: Bool) -> Double {
+    static func launch(shares: Bool = false, beforeGoneTurns: Bool = false, notificationCenterLeaves: Bool) -> Double {
         let r = LiveReplay(windows: windows, pictures: VMSixScreen.pictures(safari: true, borderlineEvery: 10))
         r.sharesIdenticalEntries = shares
+        r.p.rulesBeforeGoneTurns = beforeGoneTurns
         var changes = VMSixTrace.changes(VMSixTrace.sessionTwo)
         if notificationCenterLeaves { changes.append(ReplayChange(t: 12.4, rects: [], windows: windowsAtTheEnd)); changes.sort { $0.t < $1.t } }
         r.start()
@@ -97,9 +98,10 @@ import Testing
         return r.records.first { $0.share < 0.5 }?.t ?? .infinity
     }
 
-    /// Run 7's launch, replayed: under half covered from 80.0 s, and 75.3 s with Notification Center's window leaving
-    /// (live: 70 to 76 s). With the founder's switch on (`Detector.sharesIdenticalEntries`: a cover's call over exactly a
-    /// picture judges it once), it clears sooner: 51.9 s and 66.8 s.
+    /// Run 7's launch, replayed: under half covered from 80.0 s, and 77.7 s with Notification Center's window leaving
+    /// (live: 70 to 76 s; 75.3 s before covers of a window that left the list took turns). With the founder's switch on
+    /// (`Detector.sharesIdenticalEntries`: a cover's call over exactly a picture judges it once), it clears sooner: 51.9 s
+    /// and 67.8 s (66.8 s before the turns).
     @Test(arguments: [false, true]) func theLaunchClearsSoonerWithSharingOn(notificationCenterLeaves: Bool) {
         let off = Self.launch(notificationCenterLeaves: notificationCenterLeaves)
         let shared = Self.launch(shares: true, notificationCenterLeaves: notificationCenterLeaves)

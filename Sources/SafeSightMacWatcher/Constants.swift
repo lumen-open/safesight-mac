@@ -68,6 +68,16 @@ public enum Register {
     /// but never counts a round for it. A tightening found in review on 5 December 2026: before it, a window's call that
     /// held all of such a cover counted a round for it. False: the rule before.
     public static let FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY = true
+    /// A cover of a window that left the window list whose call could afford no entry and completed nothing (none from the
+    /// cache either) is not judged again until something under it changes, a call judges an entry inside it (which the
+    /// cache may then give its own call), or its turn comes (step 3b). Such covers take turns, served longest ago first: the
+    /// cover whose turn it is gets a share of what comes in set aside for it, and is judged once that and the bucket hold at
+    /// least the entry its last call could not afford. A cover not left out is judged as before, except that once one such
+    /// call in a look could afford no entry and completed nothing, no other is made in that look with less than the cheapest
+    /// entry (one a look still finds what the cache holds for its cover). Nothing about what a cover needs to lift changes:
+    /// only the order and the share of the budget. False: the rule before, every such cover judged at every look with what
+    /// the bucket held.
+    public static let GONE_WINDOW_COVERS_TAKE_TURNS = true
     /// How long the models may take to warm up when the detector loads (`Detector.warmUp`), every display covered whole
     /// meanwhile. Past it, the detector counts as failed: the displays stay covered whole and the repair card offers to
     /// try again. Not in the register; a working value, well above the measured warm-up (spec/detector-contract.md).

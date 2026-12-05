@@ -506,13 +506,31 @@ struct ScreenSim {
         return out
     }
 
-    func pageSim() -> ScreenSim {
-        var sim = ScreenSim(display: d, judge: RuleJudge(pictures: barPictures(), msPerJudgement: 15, msPerCall: 4), windows: safariWindows)
+    func pageSim(live: Bool = false) -> ScreenSim {
+        let judge = live ? RuleJudge.vm(pictures: barPictures()) : RuleJudge(pictures: barPictures(), msPerJudgement: 15, msPerCall: 4)
+        var sim = ScreenSim(display: d, judge: judge, windows: safariWindows)
         sim.clock = clock
         var page = Fixtures.blank(1024, 3000)
         Fixtures.paint(&page, PixelRect(x: 0, y: 0, w: 1024, h: 3000), channel: nil, seed: 7)
-        sim.page = page; sim.viewport = pageView; sim.pagePictures = pagePictures(); sim.basePictures = barPictures()
+        sim.page = page; sim.viewport = pageView; sim.pagePictures = live ? livePagePictures() : pagePictures(); sim.basePictures = barPictures()
         return sim
+    }
+
+    /// The live runs' busy page as its finder sees it (`ReplayPage.thumbnails`, in points: the seventh live run's finder
+    /// proposed about 460 pictures in the scrolled area): blocks of four thumbnails above six lines of twelve words, every
+    /// tenth picture borderline. Each word is a picture of its own, cut into three pieces (6 judgements), so a screen of it
+    /// is about 190 pictures and a round of every entry over it costs about 1,100 judgements before the cache helps, as
+    /// the live logs show (900 to 1,200 a round of the group judging what scrolling left: the eleventh live run). The page
+    /// above (`pagePictures`) has about 24 pictures a screen and a round of about 270.
+    func livePagePictures() -> [RuleJudge.Picture] {
+        var rects: [PixelRect] = []
+        var y = 20
+        while y + 240 < 3000 {
+            for k in 0..<4 { rects.append(PixelRect(x: 20 + 230 * k, y: y, w: 200, h: 130)) }
+            for l in 0..<6 { for w in 0..<12 { rects.append(PixelRect(x: 20 + 78 * w, y: y + 145 + 15 * l, w: 60, h: 12)) } }
+            y += 240
+        }
+        return rects.enumerated().map { i, r in .init(rect: r, cost: 2 * Detector.pieces(r).count, borderline: i % 10 == 1, id: 2000 + i) }
     }
 
     /// Finding B: a busy harmless page, opened and scrolled for a minute, then still. Every plan drawn early in a look holds

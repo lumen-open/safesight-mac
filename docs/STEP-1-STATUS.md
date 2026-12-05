@@ -299,7 +299,7 @@ D is not shorter in the replay: its covers are judged again by the call that mad
 - **A middle way, not built:** share within one call only, with a cover's rounds counting only judgements made in its own calls. It keeps the round rule exactly as now and saves the second judgement of the same input in the same call. Not replayed.
 - **Options, not done:** a cover that a scrolled copy or a flag merges into could keep its state (unflagged, counted with its call's other covers), with the copy or flag kept as a cover of its own at its own size, instead of growing into one cover marked as flagged; a cover grown that large could be split; and a look at a still screen could judge more than one such cover before its time runs out. Each changes which covers are marked as flagged, or how long a look may take.
 
-**Tried and not kept.** Content changing under plain covers judged about once a second (above), and before it two wider forms of it: leaving out a part that scrolled (covers then stopped following the content, and a busy page took 145 s to settle after it stopped scrolling, against 67 s), and leaving out a window's part whenever its change lay under plain covers, with work left over in it (the launch took 91 s). The slice grid of a display-sized window anchored to the display (above). Judging covers not wholly inside their call, or whose window left the list, with that call's other covers, each also at its own size in it: the launch with Notification Center leaving took 87 to 99 s, against 64.7 s with calls of their own. Leaving out a call of step 3b given less than its cheapest entry (2) while its last call wanted judgements, holding its covers as they were: the live log shows 72 to 82 such calls a look after Notification Center's window left, nearly all given 0 or 1 judgement, but in the replay it saved under 2 s of the launch and held session 2 with text and borderline pictures under half covered 20 s later (76.6 s against 56.9 s) (likely because a call given nothing still finds what the cache gives; not traced). Judging overlapping covers with no call by one call over their bounding box: no scene made such clusters, and such a call cuts the pictures at a cover's edge differently from the cover's own call.
+**Tried and not kept.** Content changing under plain covers judged about once a second (above), and before it two wider forms of it: leaving out a part that scrolled (covers then stopped following the content, and a busy page took 145 s to settle after it stopped scrolling, against 67 s), and leaving out a window's part whenever its change lay under plain covers, with work left over in it (the launch took 91 s). The slice grid of a display-sized window anchored to the display (above). Judging covers not wholly inside their call, or whose window left the list, with that call's other covers, each also at its own size in it: the launch with Notification Center leaving took 87 to 99 s, against 64.7 s with calls of their own. Leaving out a call of step 3b given less than its cheapest entry (2) while its last call wanted judgements, holding its covers as they were: the live log shows 72 to 82 such calls a look after Notification Center's window left, nearly all given 0 or 1 judgement, but in the replay it saved under 2 s of the launch and held session 2 with text and borderline pictures under half covered 20 s later (76.6 s against 56.9 s) (because a call given nothing still finds what the cache gives: traced since, under "Settling faster after a window leaves"). Judging overlapping covers with no call by one call over their bounding box: no scene made such clusters, and such a call cuts the pictures at a cover's edge differently from the cover's own call.
 
 ## Covers of scrolled content counted by a larger call (5 December 2026)
 
@@ -319,7 +319,7 @@ The founder's decision of 5 December 2026, built behind one switch, `SCROLLED_CO
 
 **What it gives up.** Those covers lose their own close-up check: content under them is shown on the larger call's four clean rounds, where before they also had a call of their own size every round. Covers of a flag keep theirs.
 
-**Measured.** A busy page in a release build (`ScrolledCoversTests.aScrolledBusyPageClearsSooner`: the Dock's display-sized window over Safari, 80 pictures and 32 lines of text a screen, every third picture borderline, scrolled 8 rows a frame for 60 s, then still):
+**Measured.** A busy page in a release build (`ScrolledCoversTests.aScrolledBusyPageClearsSooner` as it then was: the Dock's display-sized window over Safari, 80 pictures and 32 lines of text a screen, every third picture borderline, scrolled 8 rows a frame for 60 s, then still; the test now runs the live runs' page, under "Settling faster after a window leaves"):
 
 | From the stop | Both switches off | Both on |
 |---|---|---|
@@ -344,6 +344,65 @@ The replays of the seventh live run measure the same, to the last figure, in thr
 The replay of D does not reach this change: counted at every look, no cover in it moved with content or was made where content went, and all of its covers were made for entries left unjudged. The busy page above is where it shows. (The clock minute measures 114 judgements at 2be53cd too; the 112 written above is from before the last change to that replay.)
 
 **The eleventh live run** (a19ef55, before the review's fixes and the second switch, against main, two runs each). After a long scroll on the busy page, the branch got under half covered 98 s and 68 s after the stop, main 150 s and 122 s; past that mark the two are within main's own spread. In all four runs the screen stayed fully covered for the first 60 to 90 s after the stop. The logs show the first 10 to 15 s going on the scroll's last frames, then one call a look for the covers made during the scroll (35 to 58 of them, one call over the area they were made in), at about 100 judgements a second, until the largest of them had its four rounds; the token budget was not empty for most of it. Covers judged on their own because a picture flagged under them nearly vanished on the branch (0 and 11 such calls after the stop, against 2,521 and 216). The start page did not clear within 240 s in either branch run (main's did); in all four runs nothing moved and nothing was flagged while it settled, which leaves this change's rules as on main there, and the replays of it measure the same with the switches off and on. What held it was covers of a window that had left the list, each judged by a call of its own given 0 or 1 judgement (about 10 such calls a look in one branch run, under 1 in main's).
+
+## Settling faster after a window leaves (5 December 2026)
+
+One switch in Constants.swift, **on**: `GONE_WINDOW_COVERS_TAKE_TURNS`; tests can run the rule before (`rulesBeforeGoneTurns`). It does not change what a cover needs to lift, the four clean rounds, or the budget's rate.
+
+**Covers of a window that left the list take turns.** Judged each at every look with what the bucket held after every other call, they were given 0 or 1 judgement nearly every time: the eleventh live run made 12,281 such calls in 120 s, 98 % of them given 0 or 1, the bucket at 0 or 1, and its start page did not clear in 240 s. Now:
+
+- A cover whose call could afford no entry and completed nothing (none from the cache either) is left out until something under it changes, a call judges an entry inside it (which the cache may then give its own call), or its turn comes. What is kept about it is one entry a cover.
+- The covers left out take turns, served longest ago first. The cover whose turn it is has a quarter of what comes in set aside for it (taken from the bucket, never added to it, and never more than what the turn waits for or two calls' floor), and is judged once that and the bucket hold at least the entry its last call could not afford. Its call is then given all of that, up to a call's time limit. The turn passes once its call completes an entry or could afford one, or after 10 s. Like the cover first in line, it is taken out of step 3b's rotation for the look, so moving it forward skips no other cover.
+- Once one such call in a look could afford no entry and completed nothing, no other is made in that look with less than the cheapest entry (2 judgements). One a look is still made with what the bucket holds, and finds what the cache holds for its cover.
+
+One consequence, found in review: an entry costing more than ten seconds' share (about 100 judgements at the usual rate of 40 a second) cannot have it set aside within one turn, so its cover waits until the other covers taking turns have lifted (or until the bucket itself holds enough), and is then judged. One whose entry would take more than half of `JUDGING_STALL` gives its turn up at once, as a call saving up in the line every call shares does.
+
+**How this differs from what was tried and not kept** (above: leaving out every call of step 3b given less than 2 while its last call wanted judgements). That cost session 2 with text and borderline pictures 20 s, and the likely cause was written down but not traced: a call given nothing still finds what the cache holds. Traced now: in the launch with Notification Center leaving, that window's display-sized cover filled its round (0 to 231 entries) almost wholly from calls given 0 or 1 judgement, from entries the Safari window's calls had just judged. This version keeps that path in four ways. It applies only to covers of windows that left the list. A call that completed entries from the cache keeps its cover in. A cover left out is judged again as soon as any call judges an entry inside it. And one call a look given nothing is still made. Earlier versions were measured on that launch and not kept: keeping a turn until the cover's count rose, with the quarter set aside whenever such a cover was held (104.8 s against 75.3 s); a call for every cover not left out with what the bucket held (74.8 s, but about 300 calls a second given nothing, where the rule before made about 6 dearer ones); and counting the turn's cover in the rotation and leaving a cover out after a call that still completed entries from the cache (83.0 s with both, 79.3 s with the second alone).
+
+**Group calls judging only the entries over their covers: tried, taken out after review.** A call of step 3b over a group of covers judged, besides its whole pass, only the entries touching a cover. Every entry over a cover was still judged, and it saved about a sixth of the launch's judgements. But the entries beside the covers are evidence the rule before used: a group call judging them again in passing could find a flag there sooner than the window's own calls or the full re-judge (every 30 s, and only while looks continue), and a picture found there made the window hot in the same call, which starts a nearby cover's count again. Review showed both by test. Less evidence does not ship, so it was taken out, switch and all.
+
+**The area of a group's call is unchanged** (`groupShrinksBelow`, 16). A call over the covers' bounding box would change what the call's whole pass covers (the box, not the call's area) and cut the pictures at the box's edge differently from the call that made the covers. A cover's round would then rest on other evidence than today's. That is not built; it waits for the founder.
+
+**Measured** (release build; the replays of the seventh live run, and the busy page):
+
+| Scene | Rule before | Turns |
+|---|---|---|
+| A. Launch with Safari: under half covered | 80.0 s | 80.0 s |
+| A, judgements over 240 s | 13,218 | 13,218 |
+| A, with Notification Center's window leaving | 75.3 s | 77.7 s |
+| A with it leaving, judgements over 240 s | 12,040 | 13,000 |
+| A with it leaving, first 115 s: judge's time, calls, judgements | 49.1 s, 1,387, 7,758 | 50.6 s, 1,404, 7,998 |
+| Session 2, text and borderline pictures: under half covered | 56.9 s | 56.9 s |
+| Session 2, plain: under half covered | 28.4 s | 28.4 s |
+| D. Busy page: under half covered after scrolling stops | 84.2 s | 84.2 s |
+| E. Animated canvas: covered while animating, clear after it stops | 0.75, 5.4 s | the same |
+| The Dock strip (median of eight start times) | 1 %, 6.3 %, 0.24 of a core | the same |
+| Clock-minute change: cover held, judgements | 1.84 s, 114 | the same |
+
+The launch with Notification Center leaving is 2.4 s slower with the turns, with 3 % more judgements in its first 115 s and 8 % more over 240 s; these launches move by a few seconds with small changes of order, and the extra judgements are not traced further. With `Detector.sharesIdenticalEntries` on (off in the app), the launch measures 51.9 s, and 67.8 s with Notification Center leaving (66.8 s before).
+
+Covers of a window that left the list (`GoneWindowCoversTests`: the covers of a closed panel, at the budget's usual rate, while another cover's call takes what the bucket holds at every look):
+
+| | Rule before | Turns |
+|---|---|---|
+| 9 covers: lifted, calls for them | not in 93 s, 4,465 | 92.5 s, 402 |
+| 17 covers | not in 300 s, 15,633 calls (96 % could afford no entry) | 137.2 s, 564 calls (rule before: 10,128 in that time) |
+| 33 covers | 138.8 s, 8,557 | 200.8 s, 973 |
+| 17 covers, nothing else waiting | 190.4 s, 12,559 | 66.3 s, 534 |
+| 17 covers, the other cover lifting after 40 s | 136.8 s | 66.0 s |
+
+With 33 covers the turns lift them about a minute later than the rule before, with a ninth of the calls; not traced further. The judgements in all are no more a second than the rule before made, and no more than the budget's rate allows (both within one bucket's depth).
+
+**The busy page's rounds, and why the test page was cheaper than live.** The page the scrolled-page tests were written with has about 24 pictures a screen and costs about 270 judgements a round. The live runs' page, as their finder saw it, has about 190 a screen, since every word of its text is a picture of its own, and costs 900 to 1,200 a round. It was also scrolled 8 rows a frame for 60 s, where the live runs scrolled 3 points a frame for 180 s. `ScrolledCoversTests.aScrolledBusyPageClearsSooner` now runs the live page (`livePagePictures`), at the virtual Mac's cost per judgement, scrolled as live (the turns change nothing here):
+
+| From the stop | Before pull request 50 | Pull request 50, and this |
+|---|---|---|
+| Under half covered | 52.5 s | 26.0 s |
+| Nothing covered | 52.5 s | 28.0 s |
+| Judgements spent | 4,354 | 2,670 |
+| Judgements a round of the largest group | | 42, 1,084, 936, 156, 156 |
+
+The live page is still about two and a half times quicker than live (live: 68 and 98 s on pull request 50, 122 and 150 s before it). Two differences remain, neither traced to the live log. In the test, the fourth and fifth rounds cost 156, since the entries have had their clean checks and come from the cache. And 7 covers are held at the stop, where live held 35 to 58.
 
 ## What is tested, and how
 
