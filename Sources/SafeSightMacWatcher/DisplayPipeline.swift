@@ -10,6 +10,7 @@
 //
 // Nothing here stores a verdict, counts covers or sends anything. Frames stay in memory.
 import CoreGraphics
+import CryptoKit
 import DetectorCore
 import Foundation
 import Preprocess
@@ -28,7 +29,16 @@ public final class DisplayPipeline {
         var rel: CGRect
         var whole: Bool
         var kind: CoverKind
-        var clean: Int
+        /// Clean judgements in a row of what it hides. Anything that sets it without raising it (a change under it, a
+        /// flag, a move, a merge, its window leaving the list) also gives up a count set aside (`aside`): only a vote raises
+        /// it, and only `MOMENTARY_CHANGE_KEEPS_ROUNDS` brings one back.
+        var clean: Int { didSet { if clean <= oldValue { aside = nil } } }
+        /// With `MOMENTARY_CHANGE_KEEPS_ROUNDS`: the count and round it had when what it hides last changed, kept for at
+        /// most `TIME_TO_COVER` in case exactly that comes back (`momentaryChange`). Never used to lift it.
+        var aside: Aside? = nil
+        /// No count is set aside again before this, after one was given up (a picture that keeps changing under it is not
+        /// hashed at every frame).
+        var asideAgainAt: TimeInterval? = nil
         /// Where the cover last stood on screen (global points), for when its window is missing from the window list.
         var lastGlobal: CGRect? = nil
         /// Since when its window has been missing from the window list (a closed window, or a list read that left it out).
@@ -87,7 +97,36 @@ public final class DisplayPipeline {
         /// Since when what it hides has not changed (set at the first look after it was made, and at every change under it):
         /// only a cover that holds still can lift, so only such a cover speeds the budget up (`settling`).
         var stillSince: TimeInterval? = nil
+        /// May set its count aside at a change under it (`MOMENTARY_CHANGE_KEEPS_ROUNDS`): a cover made only for entries
+        /// left unjudged, over part of a window, never flagged or found flagged, that never moved, never stood where moved
+        /// content went and never had a copy of it merged in, and whose window is in the list.
+        var mayKeepMomentary: Bool {
+            fromOverload && !fromMotion && !everFlagged && !scrolledInto && movedRun == nil && !whole && flaggedAt == nil
+                && missingSince == nil
+        }
     }
+    /// A cover's count set aside at a change under it (`MOMENTARY_CHANGE_KEEPS_ROUNDS`). Pictures are known here only by
+    /// a SHA-256 digest of the pixels under the cover: no pixel is kept, and nothing is written.
+    struct Aside: Equatable {
+        /// The count and round set aside.
+        var clean: Int
+        var round: Set<EntryKey>
+        /// What the cover hid when its count was taken (every round of it was judged on exactly these pixels).
+        var was: SHA256Digest
+        /// Where the cover stood (global points): it must stand exactly there when its count comes back.
+        var at: CGRect
+        /// Past this the count is given up.
+        var until: TimeInterval
+        /// Every other picture shown under it since, and whether it was judged clean under it (a clean round of every
+        /// entry over the cover, on exactly those pixels).
+        var seen: [SHA256Digest: Bool]
+        /// The picture under it now.
+        var now: SHA256Digest
+    }
+    /// At most this many other pictures may show under a cover while its count is set aside.
+    static let momentaryMaxPictures = 2
+    /// A cover larger than this (frame pixels) does not set its count aside: its pixels are not hashed.
+    static let momentaryMaxPixels = 1 << 20
     /// One entry of a judge call, by pass and rectangle (frame pixels).
     struct EntryKey: Hashable { var pass: JudgePass; var rect: PixelRect }
     var held: [Held] = []
@@ -451,7 +490,8 @@ public final class DisplayPipeline {
         /// Seconds since what it hides last changed (nil: not yet set).
         public var stillFor: TimeInterval?
         /// g: its window left the list; f: found flagged where it stands now; e: ever flagged; o: made for entries left
-        /// unjudged; m: made where moved content went; s: a scrolled copy merged into it; c: has a call to be judged by.
+        /// unjudged; m: made where moved content went; s: a scrolled copy merged into it; c: has a call to be judged by;
+        /// a: its count is set aside (`MOMENTARY_CHANGE_KEEPS_ROUNDS`).
         public var marks: String
     }
     public func heldStates(now: TimeInterval) -> [HeldState] {
@@ -466,6 +506,7 @@ public final class DisplayPipeline {
             if h.fromMotion { m += "m" }
             if h.scrolledInto { m += "s" }
             if h.call != nil { m += "c" }
+            if h.aside != nil { m += "a" }
             return HeldState(rect: h.lastGlobal, window: w, kind: h.whole ? "whole" : (h.kind == .plain ? "plain" : "blur"),
                              clean: h.clean, round: h.round.count, stillFor: h.stillSince.map { now - $0 }, marks: m)
         }
@@ -655,7 +696,14 @@ public final class DisplayPipeline {
         // Only a frame with new pixels can change anything (a "nothing changed" frame is judged on the last frame's).
         let newPixels = previous != nil || !changedAreas.isEmpty
         for i in held.indices {
+            // A count set aside is given up once its time is past, its window turned hot or the cover no longer may keep
+            // one (`MOMENTARY_CHANGE_KEEPS_ROUNDS`).
+            if let a = held[i].aside, now > a.until || hot.contains(held[i].target) || !held[i].mayKeepMomentary || !keepsMomentary {
+                giveUpAside(i, now)
+            }
             if let m = moved.first(where: { $0.0 == held[i].target }) {
+                // What it hid may come back only where it stood.
+                if held[i].aside != nil { giveUpAside(i, now) }
                 held[i].round = []
                 // A window that changed size laid its content out again: the call that made the cover no longer stands for
                 // what it holds. It is judged at its own size from now on.
@@ -676,7 +724,24 @@ public final class DisplayPipeline {
             if held[i].stillSince == nil { held[i].stillSince = now }
             guard newPixels else { continue }
             if let g = fullRect(held[i], snapshot, visible), coverChanged(g) {
-                held[i].clean = 0; held[i].round = []; held[i].stillSince = now
+                switch keepsMomentary ? momentaryChange(i, at: g, previous: previous, img, map, snapshot, visible, now: now) : .ends {
+                case .comesBack(let a):
+                    // Exactly what its count was taken on, after only pictures judged clean under it: the count comes
+                    // back, with the round entries that lie wholly under it (those were judged on exactly these pixels).
+                    let px = map.toPixels(g)
+                    held[i].aside = nil
+                    held[i].clean = a.clean
+                    held[i].round = a.round.filter { e in px.map { $0.intersection(e.rect) == e.rect } ?? false }
+                    held[i].stillSince = now
+                    momentaryKept += 1
+                case .setAside(let a):
+                    if held[i].aside == nil { momentarySetAside += 1 }
+                    held[i].clean = 0; held[i].round = []; held[i].stillSince = now
+                    held[i].aside = a
+                case .ends:
+                    if held[i].aside != nil { giveUpAside(i, now) }
+                    held[i].clean = 0; held[i].round = []; held[i].stillSince = now
+                }
             } else if !held[i].round.isEmpty {
                 held[i].round = held[i].round.filter { e in !entryChanged(map.toGlobal(e.rect)) }
             }
@@ -1220,7 +1285,7 @@ public final class DisplayPipeline {
             defer { timing.planMs += msSince(tStage) }
             if judged { bucket.spend(v.judgements) }
             let wasHot = hot.contains(p.target)
-            if v.hot { hot.insert(p.target) } else { hot.remove(p.target) }
+            if v.hot { hot.insert(p.target); giveUpAsides(of: p.target, now) } else { hot.remove(p.target) }
             // A window that has just turned hot is judged again wherever it shows, so pictures judged before it turned
             // hot are held to the hot rule too.
             if v.hot && !wasHot { pending += p.visible }
@@ -1546,7 +1611,7 @@ public final class DisplayPipeline {
                     if v.modelFaults > 0 { faultPending.append(left) }
                 }
                 let wasHot = hot.contains(p.target)
-                if v.hot { hot.insert(p.target) }
+                if v.hot { hot.insert(p.target); giveUpAsides(of: p.target, now) }
                 if v.hot && !wasHot { pending += p.visible }
                 newCovers += covers(from: v, target: p.target, origin: origin(of: p.target, snapshot), img: img, map: map,
                                 callArea: map.toGlobal(area), visibleBox: visBox)
@@ -1648,6 +1713,80 @@ public final class DisplayPipeline {
     var rulesBeforeFlaggedOwnSize = false
     /// Whether a cover ever flagged has its clean rounds only from calls of its own size (`FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY`).
     var flaggedRoundsOwnSizeOnly: Bool { Register.FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY && !rulesBeforeFlaggedOwnSize }
+    /// Tests only: `MOMENTARY_CHANGE_KEEPS_ROUNDS` turned on (true) or off (false) for this pipeline; nil follows it.
+    var momentaryForTests: Bool?
+    /// Whether a change under a cover sets its count aside rather than ending it (`MOMENTARY_CHANGE_KEEPS_ROUNDS`).
+    var keepsMomentary: Bool { momentaryForTests ?? Register.MOMENTARY_CHANGE_KEEPS_ROUNDS }
+    /// How many counts were set aside, and how many came back (tests and measurements).
+    var momentarySetAside = 0
+    var momentaryKept = 0
+
+    enum MomentaryOutcome { case comesBack(Aside), setAside(Aside), ends }
+
+    /// Gives up held cover `i`'s count set aside: the change that set it aside ended it, as it does without
+    /// `MOMENTARY_CHANGE_KEEPS_ROUNDS`. None is set aside again for `TIME_TO_COVER`.
+    func giveUpAside(_ i: Int, _ now: TimeInterval) {
+        held[i].aside = nil
+        held[i].asideAgainAt = now + Register.TIME_TO_COVER
+    }
+
+    /// Gives up every count set aside on a window (it turned hot).
+    func giveUpAsides(of t: JudgeTarget, _ now: TimeInterval) {
+        for i in held.indices where held[i].target == t && held[i].aside != nil { giveUpAside(i, now) }
+    }
+
+    /// A SHA-256 digest of the pixels of `r` (with its size). Nothing else of the pixels is kept.
+    static func digest(_ img: RGBAImage, _ r: PixelRect) -> SHA256Digest? {
+        guard let c = r.clamped(width: img.width, height: img.height), c.w > 0, c.h > 0 else { return nil }
+        var h = SHA256()
+        withUnsafeBytes(of: (c.x, c.y, c.w, c.h)) { h.update(bufferPointer: $0) }
+        img.pixels.withUnsafeBytes { b in
+            for y in c.y..<c.maxY {
+                let o = (y * img.width + c.x) * 4
+                h.update(bufferPointer: UnsafeRawBufferPointer(rebasing: b[o..<(o + c.w * 4)]))
+            }
+        }
+        return h.finalize()
+    }
+
+    /// `MOMENTARY_CHANGE_KEEPS_ROUNDS`: what a change under held cover `i` (standing at `g`) does to its count.
+    ///
+    /// - `comesBack`: the pixels under it are again, byte for byte, what its count set aside was taken on, within
+    ///   `TIME_TO_COVER` of the first change, at the same place; every other picture shown under it meanwhile was judged
+    ///   clean under it (a clean round of every entry over it, on exactly those pixels); nothing was flagged over it, its
+    ///   window is not hot, and it may still keep a count (`mayKeepMomentary`).
+    /// - `setAside`: its count (or one already set aside) is kept aside while another picture shows; the count starts
+    ///   again from zero for that picture, as on any change.
+    /// - `ends`: as without the rule. Any doubt ends it: no last frame to compare, a cover too large to hash, a third
+    ///   other picture, a picture not judged in time, a flag over it.
+    func momentaryChange(_ i: Int, at g: CGRect, previous: RGBAImage?, _ img: RGBAImage, _ map: CaptureMap,
+                         _ snapshot: WindowSnapshot, _ visible: [JudgeTarget: [CGRect]], now: TimeInterval) -> MomentaryOutcome {
+        let h = held[i]
+        guard h.mayKeepMomentary, !hot.contains(h.target), let prev = previous, let px = map.toPixels(g),
+              px.w * px.h <= Self.momentaryMaxPixels,
+              // A flag's cover, or one ever flagged, over any part of it: something over it was flagged.
+              !held.indices.contains(where: { j in
+                  j != i && held[j].target == h.target && (held[j].madeForAFlag || held[j].everFlagged || held[j].flaggedAt != nil)
+                      && (fullRect(held[j], snapshot, visible)?.intersects(g) ?? true)
+              }),
+              let shown = Self.digest(img, px) else { return .ends }
+        if var a = h.aside {
+            guard a.at == g, now <= a.until else { return .ends }
+            if shown == a.was {
+                return a.seen.values.allSatisfy({ $0 }) ? .comesBack(a) : .ends
+            }
+            if a.seen[shown] == nil {
+                guard a.seen.count < Self.momentaryMaxPictures else { return .ends }
+                a.seen[shown] = false
+            }
+            a.now = shown
+            return .setAside(a)
+        }
+        guard h.clean > 0 || !h.round.isEmpty, now >= (h.asideAgainAt ?? -.infinity), let was = Self.digest(prev, px), was != shown
+        else { return .ends }
+        return .setAside(Aside(clean: h.clean, round: h.round, was: was, at: g, until: now + Register.TIME_TO_COVER,
+                               seen: [shown: false], now: shown))
+    }
     /// Whether held cover `i` may be counted inside a larger call in this look: never one whose content moved in this look.
     func countable(_ i: Int) -> Bool {
         guard scrolledCoversCount else { return held[i].countableInside }
@@ -1942,6 +2081,7 @@ public final class DisplayPipeline {
                         split.append(c)
                     }
                     held[i].rel = movedInside
+                    held[i].aside = nil
                     held[i].call = motionCall
                     if motionCall != nil { held[i].movedRun = runSerial }
                 } else {
@@ -2168,6 +2308,11 @@ public final class DisplayPipeline {
               !(map.toPixels(g).map { OwnCoverColours.shown(in: img, $0) } ?? true) else { return .partial }
         held[i].clean += 1
         held[i].round = []
+        // A count set aside (`MOMENTARY_CHANGE_KEEPS_ROUNDS`): the picture under the cover now was judged clean under it,
+        // every entry over it, on exactly these pixels. Not in a hot window: that gives the count up.
+        if let a = held[i].aside {
+            if v.hot { giveUpAside(i, paceNow) } else { held[i].aside?.seen[a.now] = true }
+        }
         lastProgressAt = paceNow
         return .vote
     }
@@ -2244,6 +2389,7 @@ public final class DisplayPipeline {
             if let m = h.movedRun { k.movedRun = max(k.movedRun ?? m, m) }
             k.round = k.clean == h.clean ? k.round.intersection(h.round) : (k.clean < h.clean ? k.round : h.round)
             k.clean = min(k.clean, h.clean)
+            k.aside = nil
             k.kind = k.kind.stronger(h.kind)
             k.everFlagged = k.everFlagged || h.everFlagged
             k.fromOverload = k.fromOverload && h.fromOverload

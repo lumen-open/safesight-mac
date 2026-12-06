@@ -345,6 +345,46 @@ The replay of D does not reach this change: counted at every look, no cover in i
 
 **The eleventh live run** (a19ef55, before the review's fixes and the second switch, against main, two runs each). After a long scroll on the busy page, the branch got under half covered 98 s and 68 s after the stop, main 150 s and 122 s; past that mark the two are within main's own spread. In all four runs the screen stayed fully covered for the first 60 to 90 s after the stop. The logs show the first 10 to 15 s going on the scroll's last frames, then one call a look for the covers made during the scroll (35 to 58 of them, one call over the area they were made in), at about 100 judgements a second, until the largest of them had its four rounds; the token budget was not empty for most of it. Covers judged on their own because a picture flagged under them nearly vanished on the branch (0 and 11 such calls after the stop, against 2,521 and 216). The start page did not clear within 240 s in either branch run (main's did); in all four runs nothing moved and nothing was flagged while it settled, which leaves this change's rules as on main there, and the replays of it measure the same with the switches off and on. What held it was covers of a window that had left the list, each judged by a call of its own given 0 or 1 judgement (about 10 such calls a look in one branch run, under 1 in main's).
 
+## A brief change under a cover keeps its count (5 December 2026)
+
+The founder's decision of 5 December 2026 (decision 14, in its narrow version), built behind one switch, `MOMENTARY_CHANGE_KEEPS_ROUNDS` (Constants.swift), **off**. It is turned on only after an independent review and a live run that shows the Dock strip clearing. Tests turn it on for one pipeline (`momentaryForTests`). Off, the app judges and shows exactly as main does.
+
+**Why.** In the thirteenth live run the Dock redrew its glass for about 0.1 s every couple of seconds. Any change under a cover starts its count again, so the covers over the Dock strip never got four clean rounds in a row and stayed for as long as it kept doing so. The virtual Mac stays our only test bed, so this is handled by a rule rather than by hoping real Macs differ.
+
+**What it does, when on.** A change under a cover sets its clean count (and its round so far) aside for at most `TIME_TO_COVER` (0.5 s) instead of ending it. The cover cannot lift on a count set aside: its count meanwhile is that of what shows now, from zero. The count comes back only if all of these hold:
+
+- The pixels under the cover are again byte for byte what the count was taken on (a SHA-256 digest of them, not the frame's changed-area report), within that 0.5 s, with the cover where it stood.
+- Every other picture shown under it meanwhile (at most two; a third gives the count up) was judged clean under it at least once, on exactly those pixels: a full clean round, every entry over the cover, as any of its rounds needs.
+- Nothing over it was flagged meanwhile (a flag in any call over it, or a flag's cover over any part of it), and its window did not turn hot.
+- The cover was made only for entries left unjudged, over part of a window, was never flagged or found flagged, never moved with content, never stood where moved content went, never had a scrolled copy merged into it, its window did not move or leave the list, and it is no larger than a megapixel.
+
+Otherwise the change ends the count, exactly as before. Anything else that ends a count (a flag, a move, a merge, the window leaving the list) gives up a count set aside too. The round comes back only with its entries that lie wholly under the cover. After a cover lifts, nothing is different: a later flash is new content where nothing is covered, handled as on main.
+
+**What is given up.** This is not neutral as evidence. Content that alternates between a picture A and a brief picture B under such a cover lifts on A's four clean rounds, where on main it never lifts while it keeps alternating. B needs one clean judgement under the cover each time it shows, not four, and the cover no longer needs what it hides to hold still to lift. What remains: if B is ever flagged, the cover is marked as once flagged and never keeps a count again; B shown longer than 0.5 s, or a third different picture, ends the count as before. `MomentaryChangeTests` pins both sides: a clean A alternating with a flagged B never lifts, rule on or off; a clean A alternating with a brief clean B lifts only with the rule on.
+
+**What it keeps in memory.** Only digests: no pixels are kept beyond the frames the pipeline already holds, nothing is written, nothing leaves the Mac. A digest costs about 1.9 ms a megapixel (release build, this Mac); it is taken only when something changes under a cover that may keep its count (two at the change that sets the count aside, then one at each further change while it is set aside), and a cover that gave its count up does not set one aside again for 0.5 s, so a picture that changes at every frame is hashed a few times a second at most.
+
+**Measured** (release build, replays of run 7 and run 12; "off" is main):
+
+| Scene | Off | On |
+|---|---|---|
+| A. Launch with Safari: under half covered | 80.0 s | 80.0 s |
+| A, with Notification Center's window leaving | 75.3 s | 75.3 s |
+| Session 2, text and borderline / plain: under half covered | 56.9 s / 28.4 s | the same |
+| D. Busy page: under half covered after scrolling stops | 84.2 s, 5832 judgements | the same |
+| E. Animated canvas: covered while animating | 0.75 | 0.75 |
+| The Dock strip (one start time): first minute, later, judging | 1.0 %, 8.2 %, 0.24 of a core | the same |
+| Clock-minute change: cover held, judgements | 1.84 s, 114 | the same |
+| Busy page, 8 rows a frame for 60 s: under half, clear | 18.5 s, 24.4 s | the same |
+| New pictures while session 2 settles (80): median, 9 in 10, most, past 0.5 s | 0.207, 0.476, 0.579 s; 5 | the same |
+| Dock flicker every 3.5 s (run 12): covered on average from 150 s | 0.959, 18698 judgements | 0.959, 18698; set aside 32, kept 0 |
+| Dock flicker every 1.9 s (run 13): covered on average from 150 s | 0.959, 17794 judgements | 0.959, 17794; set aside 47, kept 0 |
+| No flicker: covered on average from 150 s | 0.006 | 0.006 |
+
+**It does not clear the Dock strip in the replay.** There the cover over the strip is one cover of 1024x738 points below the menu bar (3 megapixels, over the size limit), and its round holds about 230 entries. With the size limit lifted (tried, not kept) it is set aside at each flicker, but never comes back: the brief picture gets one look, given about 2 judgements by a budget that is spent at every look, while its round needs about 35 entries that the clean cache never serves (whole passes and slices that hold a borderline picture) on top of the 195 it does. So judging the brief picture costs nothing extra here (the same judgements to the last figure); it simply never completes in 0.1 s. In the live run the covers over the strip were small (pieces of 6x10 to 74x60 points), and whether the strip's brief picture is the same pixels at each flicker, and whether the cache would serve its entries, is not known from the logs. A live run will tell.
+
+**Tested.** `MomentaryChangeTests` (a scripted judge, synthetic pixels) breaks each condition alone and checks the count does not come back: a late return, one byte different, a picture in between left unjudged (alone, or before or after a judged one), a flagged picture in between, a hot window, a flag's cover over it, a cover ever flagged, found flagged, made where moved content went, merged with a scrolled copy or moved with content, a third picture in between, its window moving, a cover over a megapixel; and that anything else ending a count gives up the one set aside, that only round entries wholly under the cover come back, that the cover never lifts on a count set aside, the two alternations above, the hashing bound, and that the switch is off by default. `MomentaryChangeReplayTests` (release only; `MOMENTARY_MEASURE=1` prints the table) holds the Dock flicker to no more covered and no more judged with the rule on. Of 28 mutations of the new code, 21 are caught; the 7 left each remove one of two or more checks of the same condition (the deadline, the hot window, the cover's place, a give-up on moving with content or on merging), or only let a count of zero be set aside. For the deadline and the hot window, removing every check of it together is caught.
+
 ## What is tested, and how
 
 Commands, all run before the final commit. `MODELS_DIR` is a folder holding the three converted Core ML model packages that match `models/watcher-models.sha256`, and `LAB` is the project's detector lab. The lab is a separate repository that isn't public yet: it converts the pinned upstream models (which `tools/models/fetch_upstream.py` downloads, checking every byte) to Core ML, and holds the harmless test screens. Until it is published, the commands that name `MODELS_DIR` or `LAB` can't be rerun from this repository alone; their results are in `results/`.
