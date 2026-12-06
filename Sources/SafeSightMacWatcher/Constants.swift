@@ -68,6 +68,16 @@ public enum Register {
     /// but never counts a round for it. A tightening found in review on 5 December 2026: before it, a window's call that
     /// held all of such a cover counted a round for it. False: the rule before.
     public static let FLAGGED_COVERS_ROUNDS_OWN_SIZE_ONLY = true
+    /// The founder's decision of 5 December 2026 (decision 14, the narrow version), off until an independent review and a
+    /// live run show it doing its job. A change under a cover made for entries left unjudged sets its clean count aside
+    /// for at most `TIME_TO_COVER` instead of ending it; the cover cannot lift on a count set aside. The count comes back
+    /// only if what the cover hid comes back byte for byte in that time, every other picture shown under it meanwhile (at
+    /// most two) was judged clean under it at least once, nothing over it was flagged, its window did not turn hot, and
+    /// the cover was never flagged, never moved and never stood where moved content went. Otherwise the change ends the
+    /// count as before. What is given up (STEP-1-STATUS.md): a picture that flashes briefly under such a cover needs one
+    /// clean judgement instead of four, and the cover no longer needs what it hides to hold still to lift.
+    /// False: the rule before (any change under a cover ends its count).
+    public static let MOMENTARY_CHANGE_KEEPS_ROUNDS = false
     /// How long the models may take to warm up when the detector loads (`Detector.warmUp`), every display covered whole
     /// meanwhile. Past it, the detector counts as failed: the displays stay covered whole and the repair card offers to
     /// try again. Not in the register; a working value, well above the measured warm-up (spec/detector-contract.md).
