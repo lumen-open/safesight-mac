@@ -255,6 +255,9 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     /// restarts once the change has settled.
     @MainActor func displaysDidChange() { coordinator.didChange(.change) }
 
+    /// macOS said a display was removed (not asleep): its canvas is not kept after it leaves the lists.
+    @MainActor func displayRemoved(_ id: UInt32) { coordinator.displayRemoved(id) }
+
     /// The Mac or its displays are going to sleep, the session is going away, or the screen saver started: every display
     /// is covered whole until `resume` with the same reason (or, for the screen saver, any other hold's end or the owner
     /// seen using the Mac again).
