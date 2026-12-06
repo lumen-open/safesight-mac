@@ -32,7 +32,9 @@ final class EndLog: @unchecked Sendable {
     @Test func aStallLeavesTheTimeAndTheNextLaunchSaysSo() {
         let dir = folder(), log = EndLog()
         defer { try? FileManager.default.removeItem(at: dir) }
-        run(in: dir, at: t0, log: log).stalled()
+        let first = run(in: dir, at: t0, log: log)
+        first.stalled()
+        first.processEnded()
         #expect(log.all == ["leave \(t0 + 0)", "end"])
         let next = run(in: dir, at: t0 + 60, log: EndLog())
         #expect(next.lastRun == .endedItself(at: date(t0), since: date(t0)))
@@ -42,7 +44,8 @@ final class EndLog: @unchecked Sendable {
     @Test func aRunItsOwnerQuitIsNotReported() throws {
         let dir = folder(), log = EndLog()
         defer { try? FileManager.default.removeItem(at: dir) }
-        run(in: dir, at: t0, log: log).quitting()
+        let first = run(in: dir, at: t0, log: log)
+        first.quitting(); first.processEnded()
         #expect(run(in: dir, at: t0 + 60, log: log).lastRun == nil)
         let running = try Data(contentsOf: dir.appendingPathComponent(StallNote.runningFileName))
         #expect(String(decoding: running, as: UTF8.self) == "running 4242 \(t0 + 60)\n", "the new run's own line")
@@ -53,10 +56,10 @@ final class EndLog: @unchecked Sendable {
     @Test func aLeftoverRunningLineIsReportedOnce() {
         let dir = folder(), log = EndLog()
         defer { try? FileManager.default.removeItem(at: dir) }
-        _ = run(in: dir, at: t0, log: log, pid: 111)              // ended some other way: nothing more happens
+        run(in: dir, at: t0, log: log, pid: 111).processEnded()   // ended some other way: nothing more happens
         let second = run(in: dir, at: t0 + 3600, log: log, pid: 222)
         #expect(second.lastRun == .closedUnexpectedly(since: date(t0)))
-        second.quitting()
+        second.quitting(); second.processEnded()
         #expect(run(in: dir, at: t0 + 7200, log: log, pid: 333).lastRun == nil, "said once")
     }
 
@@ -69,6 +72,7 @@ final class EndLog: @unchecked Sendable {
                           leave: { _, _ in stuck.wait() }, after: 0.05)
         Thread { r.stalled() }.start()
         #expect(log.ended.wait(timeout: .now() + 5) == .success, "ended although the note hung")
+        r.processEnded()
         #expect(run(in: dir, at: t0 + 10, log: EndLog()).lastRun == .closedUnexpectedly(since: date(t0)))
     }
 
@@ -84,6 +88,24 @@ final class EndLog: @unchecked Sendable {
         #expect(try Data(contentsOf: dir.appendingPathComponent(StallNote.fileName)).isEmpty, "opened empty for this run")
         #expect(String(decoding: try Data(contentsOf: dir.appendingPathComponent(StallNote.runningFileName)), as: UTF8.self)
                 == "running 88 \(t0 + 60)\n")
+    }
+
+    /// Two launches racing: the second cannot take the running note's lock while the first runs, so it reads nothing as
+    /// its own last run and writes over nothing; once the first has ended, the next launch reads its line.
+    @Test func aRacingSecondLaunchNeitherReportsNorDestroysTheNotes() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("\(t0 + 5)\n".utf8).write(to: dir.appendingPathComponent(StallNote.fileName))
+        try Data("running 77 \(t0)\n".utf8).write(to: dir.appendingPathComponent(StallNote.runningFileName))
+        let first = run(in: dir, at: t0 + 60, log: EndLog(), pid: 88)
+        #expect(first.lastRun == .endedItself(at: date(t0 + 5), since: date(t0)))
+        let racer = run(in: dir, at: t0 + 61, log: EndLog(), pid: 99)
+        #expect(racer.lastRun == nil, "the first run's notes are not the racer's to report")
+        #expect(String(decoding: try Data(contentsOf: dir.appendingPathComponent(StallNote.runningFileName)), as: UTF8.self)
+                == "running 88 \(t0 + 60)\n", "and it wrote over nothing")
+        racer.processEnded(); first.processEnded()
+        #expect(run(in: dir, at: t0 + 120, log: EndLog(), pid: 100).lastRun == .closedUnexpectedly(since: date(t0 + 60)))
     }
 
     /// The end runs once, whichever of the end and the backstop gets there first.

@@ -105,6 +105,8 @@ public final class DisplayReconfiguration {
     /// Called before the handler when macOS says a display was removed (`kCGDisplayRemoveFlag`): it is gone, not asleep.
     /// Display sleep sends no such call (it sent no call at all in the virtual Mac, run 18).
     public var removed: ((UInt32) -> Void)?
+    /// Called before the handler when macOS says a display was added (`kCGDisplayAddFlag`).
+    public var added: ((UInt32) -> Void)?
     public private(set) var registered = false
 
     public init(_ handler: @escaping (DisplayChange, UInt32) -> Void) { self.handler = handler }
@@ -128,8 +130,9 @@ public final class DisplayReconfiguration {
         guard let info else { return }
         let me = Unmanaged<DisplayReconfiguration>.fromOpaque(info).takeUnretainedValue()
         let change = DisplayChange(flags: flags)
-        let gone = flags.contains(.removeFlag) && !flags.contains(.beginConfigurationFlag)
-        let run = { if gone { me.removed?(id) }; me.handler(change, id) }
+        let after = !flags.contains(.beginConfigurationFlag)
+        let gone = after && flags.contains(.removeFlag), new = after && flags.contains(.addFlag)
+        let run = { if gone { me.removed?(id) }; if new { me.added?(id) }; me.handler(change, id) }
         if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
     }
 }
@@ -140,8 +143,12 @@ public final class DisplayReconfiguration {
 public final class CoverCoordinator {
     public let coverage: DisplayCoverage
     public private(set) var running = false
-    /// What was drawn last: one plan per display the OS lists.
+    /// What was drawn last: one plan per display the OS lists, then one for each display kept after it left
+    /// (`departedKeep`).
     public private(set) var shown: [CoverPlan] = []
+    /// What was drawn last for the displays the OS lists, without the kept ones: what the repair card and the status
+    /// go by, so a display that left never puts the card or a fault on the display the owner is working on.
+    public private(set) var listedShown: [CoverPlan] = []
     /// Restarts every capture stream (after a change has settled, or when the detector is ready). The generation is
     /// taken here, on the main thread, when the restart is asked for: a display change after this outranks it, however
     /// late the streams start.
@@ -181,9 +188,10 @@ public final class CoverCoordinator {
     public nonisolated static let lockScreenWait: TimeInterval = 10
     /// While the screen is locked, the canvases stay below the lock screen, covered whole, for as long as it is seen over
     /// every listed display, so the screen is covered the moment the lock screen goes. If it stops being seen while the
-    /// screen is still locked, they are taken off after this long: a cover must never be what stands in front of the
-    /// password field.
-    public nonisolated static let lockScreenGone: TimeInterval = 1
+    /// screen is still locked, they are taken off after this long: as long as the wait for it at the lock, so a lock flag
+    /// that lags the unlock keeps the cover until the unlock is read and the displays are judged again. They stay below
+    /// the lock screen's level and click-through throughout, so a lock screen that is drawn is always in front of them.
+    public nonisolated static let lockScreenGone: TimeInterval = lockScreenWait
     /// While the lock screen is seen, it is looked for again this often (it is read from the window list).
     public nonisolated static let lockScreenRecheck: TimeInterval = 1
     /// A display that leaves the OS's lists keeps its canvas, covered whole, while any hold is on (sleep, display sleep,
@@ -222,18 +230,28 @@ public final class CoverCoordinator {
     /// While locked, no display was listed at the last look (all asleep and out of the lists): when one is listed again,
     /// the wait for the lock screen starts again (`lockScreenWait`).
     private var lockedWithNoDisplay = false
-    /// Displays macOS said were removed (`displayRemoved`) and that are not listed again since: never kept.
+    /// Displays macOS said were removed (`displayRemoved`), until macOS says one was added again or CoreGraphics' active
+    /// list shows it again: never kept.
     private var removedBySystem: Set<UInt32> = []
+    /// While locked: the displays listed at the last look, to see one join (its lock screen is waited for afresh).
+    private var lockListed: Set<UInt32>?
+    /// While locked: what was last handed to the presenter (`[]`: every canvas taken off), so the same is not drawn
+    /// again at every look. Nil: unknown, drawn at the next look.
+    private var lockDrawn: [CoverPlan]?
+    private let activeIDs: @MainActor () -> [UInt32]?
 
     public init(presenter: CoverPresenter, generations: GenerationCounter,
                 read: @escaping @MainActor ([UInt32]) -> DisplayList? = { SystemDisplays.read(capture: $0) },
                 flush: @escaping @MainActor () -> Void = { CATransaction.flush() },
                 clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 state: @escaping @MainActor ([UInt32]) -> SystemState = { SystemState.read(displays: $0) },
-                secondsSinceInput: @escaping @MainActor () -> TimeInterval? = { SystemState.secondsSinceInput() }) {
+                secondsSinceInput: @escaping @MainActor () -> TimeInterval? = { SystemState.secondsSinceInput() },
+                activeIDs: (@MainActor () -> [UInt32]?)? = nil) {
         self.coverage = DisplayCoverage(generations: generations)
         self.presenter = presenter; self.read = read; self.flush = flush; self.clock = clock; self.state = state
         self.secondsSinceInput = secondsSinceInput
+        // CoreGraphics' active list (not AppKit's or ScreenCaptureKit's): what says a removed display is back.
+        self.activeIDs = activeIDs ?? { SystemDisplays.list(CGGetActiveDisplayList) }
     }
 
     // MARK: Life
@@ -248,7 +266,7 @@ public final class CoverCoordinator {
         resetRetries(); restartDue = nil
         handedToJudging = nil
         departed = [:]; lastListed = []; removedBySystem = []
-        resetLockWatch()
+        resetLockWatch(); lockDrawn = nil
         present(urgent: true)
     }
 
@@ -258,9 +276,9 @@ public final class CoverCoordinator {
         restartDue = nil; topUpDue = nil
         presenter.removeAll()
         gate.reset()
-        shown = []
+        shown = []; listedShown = []
         departed = [:]; lastListed = []; removedBySystem = []
-        resetLockWatch()
+        resetLockWatch(); lockDrawn = nil
         onShown?(shown)
     }
 
@@ -358,12 +376,19 @@ public final class CoverCoordinator {
     }
 
     /// macOS said this display was removed (the reconfiguration callback's remove flag, which display sleep does not
-    /// send): it is not kept after it leaves the lists (`departedKeep`), and is let go now if it already was.
+    /// send): it is not kept after it leaves the lists (`departedKeep`), and is let go now if it already was. Not while
+    /// the Mac or its displays are asleep: a display that leaves then is kept as asleep (a wrong-display cover cannot
+    /// come of it: a kept canvas is let go once a listed display stands where it was).
     public func displayRemoved(_ id: UInt32) {
+        guard !coverage.holds.contains(.sleep), !coverage.holds.contains(.displaysAsleep) else { return }
         removedBySystem.insert(id)
         guard departed.removeValue(forKey: id) != nil, running else { return }
         draw(urgent: true)
     }
+
+    /// macOS said this display was added (the reconfiguration callback's add flag): if it had been removed, it is kept
+    /// like any other display the next time it leaves.
+    public func displayAdded(_ id: UInt32) { removedBySystem.remove(id) }
 
     /// macOS said the screen was locked or unlocked. Like any notification, any app could post it, so it only asks for
     /// the OS's own state to be read now rather than at the next tick: a lock seen starts the `.locked` hold, an unlock
@@ -484,14 +509,15 @@ public final class CoverCoordinator {
     /// The last update handed to the presenter, so one exactly like it is not handed over again.
     private var gate = DrawGate()
     /// The presenter was cleared by someone else (the emergency quit): the next update is drawn whatever it holds.
-    public func presenterCleared() { gate.reset() }
+    public func presenterCleared() { gate.reset(); lockDrawn = nil }
 
     /// True while the canvases are drawn covered whole during a lock, waiting for the lock screen to be drawn.
     public private(set) var waitingForLockScreen = false
 
     private func draw(urgent: Bool) {
         guard running else { return }
-        shown = coverage.shown(stalled: stalled, unjudged: unjudged) + keepDeparted(clock())
+        listedShown = coverage.shown(stalled: stalled, unjudged: unjudged)
+        shown = listedShown + keepDeparted(clock())
         // At the lock screen no cover may stand in front of the password field. The canvases sit below the lock screen's
         // level (`CoverLevel.canvas` is under `CoverLevel.lockScreenSeen`), so while the lock screen is seen drawn over
         // every listed display they stay, covered whole, under it: the screen is covered the moment the lock screen goes
@@ -512,20 +538,26 @@ public final class CoverCoordinator {
             let now = clock()
             let (stay, seen) = canvasesStayWhileLocked(now)
             waitingForLockScreen = stay && !seen
-            if stay {
-                presenter.apply(shown)
-                // Looked for often while waiting for it; once a second once seen, or with no display listed.
-                let again = seen || lockedWithNoDisplay ? Self.lockScreenRecheck : 0.1
+            // The same drawing is not handed over again at every look: only when it changes.
+            let wanted = stay ? shown : []
+            if lockDrawn != wanted {
+                if stay { presenter.apply(shown) } else { presenter.removeAll() }
+                lockDrawn = wanted
+            }
+            // While the Mac or its displays sleep, nothing is in sight and nothing is looked for; the wake draws again.
+            if coverage.holds.contains(.sleep) || coverage.holds.contains(.displaysAsleep) {
+                lockScreenCheckDue = nil
+            } else {
+                // Looked for often while waiting for it; once a second once seen, with no display listed, or with the
+                // canvases off (if the lock screen comes back, they go back under it).
+                let again = !stay || seen || lockedWithNoDisplay ? Self.lockScreenRecheck : 0.1
                 lockScreenCheckDue = now + again
                 wake?(again)
-            } else {
-                // Looked for again now and then: if the lock screen comes back, the canvases go back under it.
-                lockScreenCheckDue = now + Self.lockScreenRecheck
-                presenter.removeAll()
             }
         } else {
             waitingForLockScreen = false
             lockScreenCheckDue = nil
+            lockDrawn = nil
             // An update exactly like the last one drawn is not drawn again (`DrawGate`): the judging hands one over for
             // every frame the capture sends, most of them the same.
             // What is on screen is still checked against it at every update (`keepUp`), as before.
@@ -569,6 +601,7 @@ public final class CoverCoordinator {
 
     private func resetLockWatch() {
         lockScreenSeen = false; lockScreenMissingSince = nil; lockScreenCheckDue = nil; lockedWithNoDisplay = false
+        lockListed = nil
     }
 
     /// During the lock (the screen saver not running): whether the canvases stay, and whether the lock screen is seen.
@@ -584,6 +617,14 @@ public final class CoverCoordinator {
             resetLockWatch()
             holdSince[.locked] = now
         }
+        // A display that joins during the lock (plugged in, or back from sleep): the lock screen takes a moment to reach
+        // it, so it is waited for afresh, as at the lock.
+        let ids = Set(coverage.list.ids)
+        if let before = lockListed, !ids.isSubset(of: before) {
+            lockScreenSeen = false; lockScreenMissingSince = nil
+            holdSince[.locked] = now
+        }
+        lockListed = ids
         if state(coverage.list.ids).lockScreenUp {
             lockScreenSeen = true
             lockScreenMissingSince = nil
@@ -600,7 +641,8 @@ public final class CoverCoordinator {
     /// At a tick during the lock: the lock screen is due to be looked for again (every 0.1 s while waiting for it, once a
     /// `lockScreenRecheck` otherwise).
     private func lockWatchDue(_ now: TimeInterval) -> Bool {
-        guard coverage.holds.contains(.locked), !coverage.holds.contains(.screenSaver), running else { return false }
+        guard coverage.holds.contains(.locked), !coverage.holds.contains(.screenSaver), running,
+              !coverage.holds.contains(.sleep), !coverage.holds.contains(.displaysAsleep) else { return false }
         guard let due = lockScreenCheckDue else { return true }
         return now >= due
     }
@@ -610,7 +652,7 @@ public final class CoverCoordinator {
     /// `departedKeep` after it left and after the last hold ended, with no hold on, is gone for good.
     private func keepDeparted(_ now: TimeInterval) -> [CoverPlan] {
         let list = coverage.list
-        removedBySystem.subtract(list.ids)
+        if !removedBySystem.isEmpty, let active = activeIDs() { removedBySystem.subtract(active) }
         for d in lastListed where list.descriptor(d.id) == nil && departed[d.id] == nil && !removedBySystem.contains(d.id) {
             departed[d.id] = (d, now)
         }
@@ -639,16 +681,21 @@ public final class CoverCoordinator {
     private func endHoldsThatAreOver(_ now: TimeInterval) {
         let waiting = coverage.holds.filter { $0 != .change }
         guard !waiting.isEmpty else { return }
-        let s = state(coverage.list.ids)
+        // The displays kept after they left count too: a display asleep can drop out of the lists (every display, in the
+        // virtual Mac), and read from the listed ones only it would look awake.
+        let listed = coverage.list.ids
+        let s = state(listed + departed.keys.filter { !listed.contains($0) }.sorted())
+        // With no display listed at all, a sleep is never taken as over: the wake notification, or a display back, ends it.
+        let noneListed = coverage.list.displays.isEmpty
         for reason in waiting.sorted(by: { "\($0)" < "\($1)" }) {
             // An earlier reason's end can end this one too (the screen saver ends with any other hold).
             guard coverage.holds.contains(reason), let since = holdSince[reason], let after = Self.holdCheckAfter[reason],
                   now - since >= after else { continue }
             let over: Bool
             switch reason {
-            case .displaysAsleep: over = !s.displaysAsleep
+            case .displaysAsleep: over = !s.displaysAsleep && !noneListed
             case .session: over = s.sessionOnConsole
-            case .sleep: over = !s.displaysAsleep && s.sessionOnConsole
+            case .sleep: over = !s.displaysAsleep && s.sessionOnConsole && !noneListed
             case .locked: over = !s.away
             case .screenSaver: over = secondsSinceInput().map { $0 < now - since - Self.screenSaverInputGrace } ?? false
             case .change: over = false

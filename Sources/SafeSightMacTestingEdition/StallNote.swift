@@ -95,34 +95,47 @@ public enum StallNote {
         public struct Mark: Sendable {
             let fd: Int32
             public func clear() { _ = ftruncate(fd, 0) }
+            /// Closes the note, which lets its lock go (tests, which start several runs in one process).
+            func close() { _ = Darwin.close(fd) }
         }
     }
 
-    /// At launch: what the last run left in the running note (read, not removed: `markRunning` writes over it).
-    public static func takeRunning(in folder: URL = folder(), now: Date = Date()) -> Running? {
-        guard let data = FileManager.default.contents(atPath: folder.appendingPathComponent(runningFileName).path) else { return nil }
-        return Running.parse(String(decoding: data.prefix(512), as: UTF8.self), now: now)
+    /// At launch: the running note opened and locked for this run (`O_EXLOCK`, not waiting: `O_NONBLOCK`). The lock is
+    /// held until the app ends, so a second launch racing this one can neither read this run's notes as its own nor
+    /// write over them. Nil if it cannot be opened or another launch holds it.
+    static func lockRunning(in folder: URL) -> Int32? {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fd = Darwin.open(folder.appendingPathComponent(runningFileName).path,
+                             O_RDWR | O_CREAT | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
+        return fd >= 0 ? fd : nil
     }
 
-    /// At launch, after `takeRunning`: this run's line written, and the file kept open to empty it at a quit.
-    public static func markRunning(_ r: Running, in folder: URL = folder()) -> Running.Mark? {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let fd = Darwin.open(folder.appendingPathComponent(runningFileName).path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { return nil }
+    /// What the last run left in the running note, read from the locked file.
+    static func readRunning(_ fd: Int32, now: Date) -> Running? {
+        var data = [UInt8](repeating: 0, count: 512)
+        let n = pread(fd, &data, data.count, 0)
+        return n > 0 ? Running.parse(String(decoding: data.prefix(n), as: UTF8.self), now: now) : nil
+    }
+
+    /// This run's line written over the last one in the locked file, which is kept open to empty it at a quit.
+    static func markRunning(_ r: Running, fd: Int32) -> Running.Mark {
+        _ = ftruncate(fd, 0)
         let bytes = Array(r.line.utf8)
         _ = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress!, $0.count, 0) }
         return Running.Mark(fd: fd)
     }
 
-    /// Everything at launch, in the one safe order: the last run's notes read first, then this run's opened (the stall
-    /// note emptied, the running note written).
+    /// Everything at launch, in the one safe order, under the running note's lock: the last run's notes read first, then
+    /// this run's opened (the stall note emptied, the running note written). A launch that cannot take the lock (another
+    /// launch has it) reads and writes nothing: it reports nothing and leaves no note.
     public static func atLaunch(pid: Int32 = getpid(), in folder: URL = folder(), now: Date = Date())
         -> (last: LastRun?, pen: Pen?, mark: Running.Mark?) {
+        guard let fd = lockRunning(in: folder) else { return (nil, nil, nil) }
         let note = take(in: folder, now: now)
-        let running = takeRunning(in: folder, now: now)
+        let running = readRunning(fd, now: now)
         let last = LastRun.from(note: note, running: running)
         let pen = open(in: folder)
-        let mark = markRunning(Running(pid: pid, since: Int(now.timeIntervalSince1970)), in: folder)
+        let mark = markRunning(Running(pid: pid, since: Int(now.timeIntervalSince1970)), fd: fd)
         return (last, pen, mark)
     }
 }
@@ -244,4 +257,7 @@ public final class RunEnding: @unchecked Sendable {
 
     /// The owner is quitting: the running note is emptied, so the next launch says nothing about this run. Any thread.
     public func quitting() { mark?.clear() }
+
+    /// Tests only: as if this run's process ended (its running note closed, which lets the note's lock go).
+    func processEnded() { mark?.close() }
 }

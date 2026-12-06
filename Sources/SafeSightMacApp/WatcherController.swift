@@ -122,7 +122,8 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     /// Displays with new pictures left over to judge: looked at every tick, whatever the mode (main thread only).
     private var leftOver: Set<UInt32> = []
     /// What every display shows now: one plan per display the OS lists.
-    @MainActor var plans: [CoverPlan] { coordinator.shown }
+    /// The listed displays' plans (a display kept after it left is not one the owner works on: `listedShown`).
+    @MainActor var plans: [CoverPlan] { coordinator.listedShown }
 
     let ownPID = getpid()
 
@@ -257,6 +258,7 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
 
     /// macOS said a display was removed (not asleep): its canvas is not kept after it leaves the lists.
     @MainActor func displayRemoved(_ id: UInt32) { coordinator.displayRemoved(id) }
+    @MainActor func displayAdded(_ id: UInt32) { coordinator.displayAdded(id) }
 
     /// The Mac or its displays are going to sleep, the session is going away, or the screen saver started: every display
     /// is covered whole until `resume` with the same reason (or, for the screen saver, any other hold's end or the owner
@@ -553,10 +555,11 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     /// The repair card: whenever a display has been covered whole for two seconds or more. It sits on a display
     /// that is covered whole, never on one the owner is working on.
     @MainActor private func updateRepairCard(now: TimeInterval) {
-        let causes = coordinator.shown.compactMap(\.wholeDisplay)
+        // Only the listed displays: a canvas kept for a display that left never raises the card.
+        let causes = coordinator.listedShown.compactMap(\.wholeDisplay)
         if causes.isEmpty { wholeSince = nil } else if wholeSince == nil { wholeSince = now }
         if running, let s = wholeSince, now - s >= 2, let actions = repairActions {
-            let covered = coordinator.shown.filter { $0.wholeDisplay != nil }.map(\.display.id).sorted()
+            let covered = coordinator.listedShown.filter { $0.wholeDisplay != nil }.map(\.display.id).sorted()
             repairCard.show(causes: causes.sorted { $0 == .notYetJudged ? false : $1 == .notYetJudged }, actions: actions,
                             on: RepairCard.display(covered: covered, main: CGMainDisplayID()))
         } else {

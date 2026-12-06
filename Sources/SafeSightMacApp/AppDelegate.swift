@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         r.removed = { [weak self] id in MainActor.assumeIsolated { self?.watcher.displayRemoved(id) } }
+        r.added = { [weak self] id in MainActor.assumeIsolated { self?.watcher.displayAdded(id) } }
         r.start()
         reconfiguration = r
         // Sleep, display sleep and a session switch hold every cover until their own counterpart.

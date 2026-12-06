@@ -28,6 +28,11 @@ import Testing
     var list: DisplayList?
     var now: TimeInterval = 100
     var state = SystemState(displaysAsleep: false, sessionOnConsole: true)
+    /// When set, `displaysAsleep` is read from the ids the coordinator asks about, as `SystemState.read` does: true when
+    /// any of them is in this set.
+    var asleep: Set<UInt32>?
+    /// CoreGraphics' active list (nil: the listed displays).
+    var active: [UInt32]?
     /// Seconds since the last keyboard, mouse or trackpad event (nil: cannot be read).
     var secondsSinceInput: TimeInterval?
     var flushes = 0, restarts = 0, topUps = 0
@@ -47,8 +52,13 @@ import Testing
         let presenter = RecordingPresenter(), os = FakeOS(), generations = GenerationCounter()
         os.list = l
         let c = CoverCoordinator(presenter: presenter, generations: generations, read: { _ in os.list },
-                                 flush: { os.flushes += 1 }, clock: { os.now }, state: { _ in os.state },
-                                 secondsSinceInput: { os.secondsSinceInput })
+                                 flush: { os.flushes += 1 }, clock: { os.now },
+                                 state: { ids in
+                                     var s = os.state
+                                     if let z = os.asleep { s.displaysAsleep = ids.contains { z.contains($0) } }
+                                     return s
+                                 },
+                                 secondsSinceInput: { os.secondsSinceInput }, activeIDs: { os.active ?? os.list?.ids })
         c.restartCapture = { g in os.restarts += 1; os.lastRestart = g }
         c.topUpCapture = { g in os.topUps += 1; os.lastTopUp = g }
         c.judging = { j, r in os.judged = j; os.required = r }
@@ -491,11 +501,11 @@ import Testing
         #expect(r.presenter.whole(1) == nil, "judged clean")
         let from = r.presenter.applied.count, removed = r.presenter.removed
         r.coordinator.willChange(.displaysAsleep)                    // 119.479: whole=displayChanging
-        r.os.state = SystemState(displaysAsleep: true, sessionOnConsole: true)
+        r.os.asleep = [1]
         r.os.now += 0.27; r.os.list = list([])                       // 119.750: the display leaves the lists
         r.coordinator.tick()
         r.os.now += 8.6
-        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true)
+        r.os.asleep = []
         r.coordinator.didChange(.displaysAsleep)                     // 128.329: the wake, the display still out
         #expect(r.coordinator.coverage.holds.isEmpty)
         r.os.now += 0.175; r.os.list = list([a])                     // 128.504: the display is back
@@ -513,11 +523,12 @@ import Testing
         let (r, _) = judgedRig([a])
         let from = r.presenter.applied.count, removed = r.presenter.removed
         r.coordinator.willChange(.displaysAsleep)
-        r.os.state = SystemState(displaysAsleep: true, sessionOnConsole: true, screenLocked: true, lockScreenUp: false)
+        r.os.asleep = [1]
+        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: false)
         r.os.now += 0.3; r.os.list = list([]); r.coordinator.tick()
         r.os.now += 30; r.coordinator.tick()
         #expect(r.presenter.removed == removed, "no display listed: nothing in sight, kept")
-        r.os.list = list([a])
+        r.os.list = list([a]); r.os.asleep = []
         r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: true)
         r.coordinator.didChange(.displaysAsleep)
         r.os.now += 0.25; r.coordinator.tick()
@@ -588,10 +599,10 @@ import Testing
         let (r, _) = judgedRig([a, b])
         let from = r.presenter.applied.count, removed = r.presenter.removed
         r.coordinator.willChange(.displaysAsleep)
-        r.os.state = SystemState(displaysAsleep: true, sessionOnConsole: true)
+        r.os.asleep = [1, 2]
         r.os.list = list([a]); r.os.now += 0.3; r.coordinator.tick()
         r.os.now += 60
-        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true)
+        r.os.asleep = []
         r.coordinator.didChange(.displaysAsleep)
         for _ in 0..<80 { r.os.now += 0.25; r.coordinator.tick() }   // 20 s awake, display 2 still out
         r.os.list = list([a, b]); r.coordinator.tick()
@@ -621,12 +632,13 @@ import Testing
         r.coordinator.tick()
         let removed = r.presenter.removed
         r.coordinator.willChange(.displaysAsleep)
-        r.os.state = SystemState(displaysAsleep: true, sessionOnConsole: true, screenLocked: true)
+        r.os.asleep = [1]
+        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true)
         r.os.list = list([]); r.os.now += 0.3; r.coordinator.tick()
         r.os.now += 600; r.coordinator.tick()
         #expect(r.coordinator.waitingForLockScreen, "no display listed: nothing counts as the lock screen seen")
         r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: false)
-        r.os.list = list([a])
+        r.os.list = list([a]); r.os.asleep = []
         r.coordinator.didChange(.displaysAsleep)
         r.os.now += 0.25; r.coordinator.tick()
         #expect(r.presenter.removed == removed && r.presenter.whole(1) != nil, "back, lock screen not drawn yet: covered")
@@ -657,16 +669,43 @@ import Testing
         r.os.list = list([a, b]); r.os.state.lockScreenUp = false     // not yet over display 2
         r.os.now += 0.25; r.coordinator.tick()
         #expect(r.presenter.whole(2) != nil && r.presenter.whole(1) != nil)
+        // The lock screen takes 3 s to reach the new display: it is waited for afresh, as at the lock.
+        for _ in 0..<12 { r.os.now += 0.25; r.coordinator.tick() }
+        #expect(r.presenter.removed == removed && r.presenter.whole(2) != nil, "still waiting for it at 3 s")
         r.os.state.lockScreenUp = true
-        r.os.now += 0.5; r.coordinator.tick()
+        r.os.now += 0.25; r.coordinator.tick()
         r.os.now += 2; r.coordinator.tick()
         #expect(r.presenter.removed == removed && r.presenter.whole(2) != nil)
+        // The lock screen had already been gone from display 1 for 8 s (a lag) when display 2 joined: the new display
+        // still gets the whole wait from when it joined, not what was left of the old one.
+        let (p, _) = judgedRig([a])
+        p.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: true)
+        p.coordinator.tick()
+        let pRemoved = p.presenter.removed
+        p.os.state.lockScreenUp = false
+        for _ in 0..<32 { p.os.now += 0.25; p.coordinator.tick() }      // 8 s gone
+        p.os.list = list([a, b])
+        for _ in 0..<12 { p.os.now += 0.25; p.coordinator.tick() }      // 3 s after the join: 11 s since it went
+        #expect(p.presenter.removed == pRemoved && p.presenter.whole(2) != nil, "the joiner's own wait")
+        p.os.state.lockScreenUp = true
+        p.os.now += 0.25; p.coordinator.tick()
+        #expect(p.presenter.removed == pRemoved && p.presenter.whole(1) != nil && p.presenter.whole(2) != nil)
+        // One that never reaches it: taken off once the wait is over.
+        let (q, _) = judgedRig([a])
+        q.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: true)
+        q.coordinator.tick()
+        q.os.list = list([a, b]); q.os.state.lockScreenUp = false
+        q.os.now += 0.25; q.coordinator.tick()
+        q.os.now += CoverCoordinator.lockScreenWait + 0.5; q.coordinator.tick()
+        #expect(q.presenter.removed > 0)
     }
 
-    /// At an unlock the lock screen goes a moment before the session says unlocked. A short lag keeps the canvases up
-    /// throughout; a long one takes them off (`lockScreenGone`) and the unlock draws every display covered whole again.
+    /// At an unlock the lock screen goes a moment before the session says unlocked. The canvases stay up, covered whole,
+    /// through a lag of up to `lockScreenGone` (as long as the wait at the lock), and the unlock draws every display
+    /// covered whole until judged. Only a lock screen gone longer than that while the session stays locked takes them off.
     @Test func aLockFlagThatLagsAtUnlockNeverLeavesTheScreenBare() {
-        for lag in [0.5, 3.0] {
+        #expect(CoverCoordinator.lockScreenGone == CoverCoordinator.lockScreenWait)
+        for lag in [0.5, 3.0, 9.5] {
             let (r, _) = judgedRig([a])
             r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: true)
             r.coordinator.tick()
@@ -674,13 +713,132 @@ import Testing
             r.os.state.lockScreenUp = false
             var t = 0.0
             while t < lag { r.os.now += 0.25; t += 0.25; r.coordinator.tick() }
-            if lag < CoverCoordinator.lockScreenGone { #expect(r.presenter.removed == removed, "lag \(lag)") }
-            else { #expect(r.presenter.removed > removed, "lag \(lag): taken off while locked with no lock screen") }
+            #expect(r.presenter.removed == removed && r.presenter.whole(1) != nil, "lag \(lag): kept, covered whole")
             let drawn = r.presenter.applied.count
             r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true)
             r.coordinator.lockMayHaveChanged()
             #expect(r.presenter.applied.count > drawn && r.presenter.whole(1) != nil, "lag \(lag): covered whole at the unlock")
         }
+    }
+
+    /// An unlocked display sleep of five minutes, with the display out of every list (as in the virtual Mac): the asleep
+    /// state is read for the kept display too, so the hold stays and the canvas with it, and the first drawing at the
+    /// wake has it covered whole. Also when the asleep state cannot be read for a display out of the lists: with no
+    /// display listed, the sleep is never taken as over.
+    @Test func aLongUnlockedDisplaySleepKeepsTheCanvasToTheWake() {
+        for readable in [true, false] {
+            let (r, _) = judgedRig([a])
+            let from = r.presenter.applied.count, removed = r.presenter.removed
+            r.coordinator.willChange(.displaysAsleep)
+            r.os.asleep = readable ? [1] : []
+            r.os.list = list([]); r.os.now += 0.3; r.coordinator.tick()
+            for _ in 0..<300 { r.os.now += 1; r.coordinator.tick() }
+            #expect(r.coordinator.coverage.holds.contains(.displaysAsleep), "readable \(readable): still asleep")
+            #expect(r.presenter.whole(1) != nil, "readable \(readable): kept for the whole sleep")
+            r.os.asleep = []; r.os.list = list([a])
+            r.coordinator.didChange(.displaysAsleep)
+            #expect(r.presenter.whole(1) != nil, "readable \(readable): covered whole at the first drawing of the wake")
+            #expect(coveredThroughout(r, 1, from: from, removed: removed), "readable \(readable)")
+        }
+    }
+
+    /// Two displays sleep; display 1 wakes and is listed again while display 2 still sleeps, out of the lists. The asleep
+    /// state is read for display 2 too, so the display-sleep hold stays and display 2 keeps its canvas for as long as it
+    /// sleeps (here a minute, past the 30 s a gone display is kept after the holds end), covered whole at its wake.
+    @Test func aDisplayStillAsleepWhenAnotherWakesKeepsItsCanvas() {
+        let (r, _) = judgedRig([a, b])
+        let from = r.presenter.applied.count, removed = r.presenter.removed
+        r.coordinator.willChange(.displaysAsleep)
+        r.os.asleep = [1, 2]
+        r.os.list = list([]); r.os.now += 0.3; r.coordinator.tick()
+        r.os.now += 60; r.coordinator.tick()
+        r.os.asleep = [2]; r.os.list = list([a])                       // display 1 awake, no notification yet
+        for _ in 0..<240 { r.os.now += 0.25; r.coordinator.tick() }
+        #expect(r.coordinator.coverage.holds.contains(.displaysAsleep), "display 2 still asleep")
+        #expect(r.presenter.whole(2) != nil, "display 2 kept while it sleeps")
+        r.os.asleep = []; r.os.list = list([a, b])
+        r.coordinator.didChange(.displaysAsleep)
+        r.settle()
+        #expect(coveredThroughout(r, 2, from: from, removed: removed), "display 2 covered whole in every drawing")
+    }
+
+    /// A canvas kept for a display that left is drawn, but it is not one of the listed displays' plans: the repair card
+    /// and the status go by those, so it never puts the card or a fault on the display the owner is working on.
+    @Test func aKeptDisplayNeverCountsForTheRepairCardOrTheStatus() {
+        let (r, _) = judgedRig([a, b])
+        r.os.list = list([a]); r.coordinator.tick()
+        r.settle()                                                     // the change settles; display 1 is judged again
+        r.coordinator.deliver(.clear(a), generation: r.os.lastRestart)
+        #expect(r.presenter.whole(1) == nil && r.presenter.whole(2) != nil, "display 2 kept, covered whole")
+        #expect(r.coordinator.shown.map(\.display.id) == [1, 2])
+        #expect(r.coordinator.listedShown.map(\.display.id) == [1])
+        #expect(r.coordinator.listedShown.allSatisfy { $0.wholeDisplay == nil }, "nothing for the card or the status")
+    }
+
+    /// A ten-minute lock with the lock screen seen: the canvases are handed to the presenter once, not at every look;
+    /// while the displays sleep during the lock, nothing is looked for at all.
+    @Test func aLongLockDrawsOnceAndLooksForNothingWhileAsleep() {
+        final class Count { var n = 0 }
+        let (r, _) = judgedRig([a])
+        r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: true)
+        r.coordinator.tick()
+        let applied = r.presenter.applied.count, removed = r.presenter.removed
+        for _ in 0..<600 { r.os.now += 1; r.coordinator.tick() }
+        #expect(r.presenter.applied.count - applied <= 1, "\(r.presenter.applied.count - applied) drawings in 10 minutes")
+        #expect(r.presenter.removed == removed && r.presenter.whole(1) != nil)
+        let wakes = Count()
+        r.coordinator.wake = { _ in wakes.n += 1 }
+        r.os.asleep = [1]
+        r.coordinator.willChange(.displaysAsleep)
+        for _ in 0..<600 { r.os.now += 1; r.coordinator.tick() }
+        #expect(wakes.n == 0, "no look asked for while asleep, from the moment the displays sleep")
+    }
+
+    /// The remove flag is forgotten only when macOS says the display was added again or CoreGraphics' active list shows
+    /// it again, not when only another list does; and while the displays sleep it is not taken at all.
+    @Test func aRemovedDisplayIsForgottenOnlyWhenMacOSShowsItAgain() {
+        let (r, _) = judgedRig([a, b])
+        r.os.active = [1]
+        r.coordinator.displayRemoved(2)
+        r.os.list = list([a]); r.coordinator.tick()
+        #expect(!r.presenter.drawn(2))
+        r.os.list = list([a, b]); r.coordinator.tick()                // ScreenCaptureKit lists it; CoreGraphics does not
+        r.os.list = list([a]); r.coordinator.tick()
+        #expect(!r.presenter.drawn(2), "still removed")
+        r.coordinator.displayAdded(2)                                  // the add flag
+        r.os.list = list([a, b]); r.coordinator.tick()
+        r.os.list = list([a]); r.coordinator.tick()
+        #expect(r.presenter.whole(2) != nil, "added again: kept like any display")
+        r.os.list = list([a, b]); r.coordinator.tick()
+        r.coordinator.displayRemoved(2)
+        r.os.list = list([a]); r.coordinator.tick()
+        r.os.active = nil                                              // CoreGraphics' active list has it again
+        r.os.list = list([a, b]); r.coordinator.tick()
+        r.os.list = list([a]); r.coordinator.tick()
+        #expect(r.presenter.whole(2) != nil, "back in the active list: kept like any display")
+        // Asleep: a remove flag then is taken as the display sleeping.
+        let (q, _) = judgedRig([a, b])
+        q.coordinator.willChange(.displaysAsleep)
+        q.os.asleep = [1, 2]; q.os.active = [1]
+        q.coordinator.displayRemoved(2)
+        q.os.list = list([a]); q.os.now += 0.3; q.coordinator.tick()
+        #expect(q.presenter.whole(2) != nil, "kept while asleep")
+    }
+
+    /// A kept display that comes back with new bounds (another resolution after the wake) is drawn at its new place,
+    /// covered whole, by the coordinator itself.
+    @Test func aKeptDisplayThatComesBackWithNewBoundsIsCoveredAtItsNewPlace() {
+        let (r, _) = judgedRig([a, b])
+        r.coordinator.willChange(.displaysAsleep)
+        r.os.asleep = [1, 2]
+        r.os.list = list([a]); r.os.now += 0.3; r.coordinator.tick()
+        let b2 = DisplayDescriptor(id: 2, bounds: CGRect(x: 300, y: 0, width: 400, height: 300))
+        r.os.asleep = []; r.os.list = list([a, b2])
+        r.coordinator.didChange(.displaysAsleep)
+        let plan = r.presenter.last.first { $0.display.id == 2 }
+        #expect(plan?.display.bounds == b2.bounds, "at its new place")
+        #expect(plan?.wholeDisplay != nil, "covered whole until judged")
+        #expect(r.presenter.last.filter { $0.display.id == 2 }.count == 1, "one canvas, not the old one as well")
     }
 
     /// The window list cannot be read: the lock screen is never seen (`SystemState.lockScreenCovers` says no), so the
