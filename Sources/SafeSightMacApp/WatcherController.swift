@@ -103,6 +103,9 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     /// Per display: the last frame's display and stream generation, and when it came; and frames captured by status.
     /// Written on the capture queues and read on the main thread, under `seenLock` (no hop to the main thread per frame).
     private let seenLock = NSLock()
+    /// A copy that took over from a stuck copy (Testing edition), under `seenLock`: nothing is judged while the stuck
+    /// copy runs, and afterwards only frames of streams started once it had ended (`OtherCopyGate`).
+    private var otherCopy = OtherCopyGate()
     private var lastFrame: [UInt32: (display: DisplayDescriptor, generation: Int, at: TimeInterval)] = [:]
     private var captured: [String: Int] = [:]
     /// Frames captured so far, by the status the capture gave them (the Testing report's numbers).
@@ -269,6 +272,20 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
     /// reason.
     @MainActor func resume(_ reason: HoldReason) { coordinator.didChange(reason) }
 
+    /// A copy that took over from a stuck copy, at launch: every display stays covered whole and nothing is judged
+    /// until `otherCopyGone`.
+    @MainActor func waitForOtherCopy() {
+        seenLock.withLock { otherCopy.wait() }
+        coordinator.waitForOtherCopy()
+    }
+
+    /// The stuck copy has ended: capture starts again, and judging starts afresh with the first frame of the new streams.
+    @MainActor func otherCopyGone() {
+        guard coordinator.waitingForOtherCopy else { return }
+        let from = coordinator.otherCopyGone()
+        seenLock.withLock { otherCopy.gone(from: from) }
+    }
+
     /// macOS said the screen was locked or unlocked: the OS's own state is read now rather than at the next tick.
     @MainActor func lockMayHaveChanged() { coordinator.lockMayHaveChanged() }
 
@@ -398,6 +415,10 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
         let id = f.display.id
         // Only judged displays, and only frames of a stream started since the display's last change.
         guard let det = detector, judgedIDs.contains(id), let need = required[id], f.generation >= need else { return }
+        let other = seenLock.withLock { otherCopy.admit(f.generation) }
+        guard other.judge else { return }
+        // The first frame after the stuck copy ended: nothing judged before counts toward any cover.
+        if other.forgetFirst { pipelines.values.forEach { $0.reset() }; pipelines = [:] }
         let p: DisplayPipeline
         if let existing = pipelines[id] {
             p = existing

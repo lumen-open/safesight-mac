@@ -10,7 +10,8 @@
 //   its covers up until the new copy's are on screen (Handover), at most three times in ten minutes; then it stays
 //   ended. How the last run ended, when it was not quit (it came back, ended itself, stayed closed, or closed some other
 //   way), is shown in the menu and the report (StallNote).
-// - Quit, ⌃⌥⌘Q (even while the main thread is stuck, QuitKeyWatch), Remove, log out and shut down end it for good.
+// - Quit, ⌃⌥⌘Q, Remove and a terminate signal end it for good; during a stall, ⌃⌥⌘Q is read off the main thread when it
+//   can be (QuitKeyWatch), and log out, restart and shut down are read without it (SessionEnd).
 // - Its line is on the menu bar item, the menu, the repair card, whole-window and whole-display covers, any cover
 //   that hides half a display, and the "How it works" window.
 // - "Remove SafeSight Mac Testing" clears its own settings and data (Removal) and says what macOS keeps.
@@ -41,6 +42,8 @@ final class TestingEditionApp {
     private var lastRun: LastRun? { ending?.lastRun }
     /// This copy's side of a handover from a stuck copy, until it has said its covers are on screen.
     private var newCopy: Handover.NewCopy?
+    /// A copy that took over: the stuck copy was still running 15 s after it answered (every display stays covered).
+    private var oldCopyLingers = false
     private var quitKeys: QuitKeyWatch?
     private var terminateWatch: TerminateWatch?
 
@@ -71,11 +74,14 @@ final class TestingEditionApp {
                 }
             }
             guard claimed != nil else {
-                showAlreadyRunning()
+                showAlreadyRunning(ending: Handover.otherCopyIsEnding(Handover.leftover(in: StallNote.folder()), running: others))
                 return false
             }
         }
         self.watcher = watcher
+        // Taking over: the stuck copy's covers are on screen until it ends, and capture leaves out only this copy's own
+        // windows. Nothing is judged, and every display stays covered whole, until it has ended (`takeOver`).
+        if claimed != nil { watcher.waitForOtherCopy() }
         // The way out that needs nothing else: registered first, before anything can be covered.
         let e = EmergencyQuit { [weak self] in MainActor.assumeIsolated { self?.quitNow() } }
         e.register()
@@ -183,7 +189,7 @@ final class TestingEditionApp {
             flush: { CATransaction.flush() },
             after: { delay, block in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block) },
             now: { ProcessInfo.processInfo.systemUptime },
-            stuckAlive: { NSRunningApplication(processIdentifier: stuck).map { !$0.isTerminated } ?? false },
+            stuckAlive: { Self.stillRunning(stuck) },
             quit: { [weak self] in
                 self?.quitting()
                 exit(0)
@@ -199,9 +205,39 @@ final class TestingEditionApp {
                 guard let self else { return true }
                 self.followLayout()
                 return self.shortcutWorks
-            })
+            },
+            onStuckGone: { [weak self] in
+                #if SAFESIGHTMAC_LAB
+                LabEventLog.shared.log(String(format: "handover stuck copy gone uptime=%.3f", ProcessInfo.processInfo.systemUptime))
+                #endif
+                self?.oldCopyLingers = false
+                self?.watcher?.otherCopyGone()
+            },
+            onStuckLingers: { [weak self] in
+                #if SAFESIGHTMAC_LAB
+                LabEventLog.shared.log("handover stuck copy still running after 15 s: every display stays covered")
+                #endif
+                self?.oldCopyLingers = true
+                self?.onShortcutChanged?()
+            },
+            onGaveUp: { [weak self] in self?.ending?.cameBackLate() })
         newCopy = n
         n.start()
+    }
+
+    /// Whether the stuck copy is still running: the kernel still knows its pid (`getpgid` fails with ESRCH once it is
+    /// gone), and the pid is not now another app's. If the kernel gives another error (getpgid(2) lists only ESRCH),
+    /// Launch Services is asked: a pid it does not know as a running app of this session is not the stuck copy. A pid
+    /// the kernel knows counts as running unless Launch Services names another app's bundle for it, so every display
+    /// stays covered while it is unclear.
+    private static func stillRunning(_ pid: pid_t) -> Bool {
+        let app = NSRunningApplication(processIdentifier: pid)
+        if getpgid(pid) == -1 {
+            if errno == ESRCH { return false }
+            return app.map { !$0.isTerminated } ?? false
+        }
+        if let url = app?.bundleURL?.resolvingSymlinksInPath(), url != Bundle.main.bundleURL.resolvingSymlinksInPath() { return false }
+        return true
     }
 
     /// The displays macOS lists as active now.
@@ -261,6 +297,7 @@ final class TestingEditionApp {
             if let last = lastRun {
                 items.append(d.note(last.menuText { DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) }))
             }
+            if oldCopyLingers { items.append(d.note(AppText.testingWaitingForOldCopy)) }
         }
         return items
     }
@@ -338,13 +375,13 @@ final class TestingEditionApp {
     /// up). Not an NSAlert: running one modally may set its own window level, below the covers. This copy ends when
     /// the button is clicked, or after 30 seconds on its own.
     private var alreadyRunning: NSPanel?
-    private func showAlreadyRunning() {
+    private func showAlreadyRunning(ending: Bool) {
         let p = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 420, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
         p.title = AppText.testingName
         p.isRestorable = false
         p.level = CoverLevels.appAbove
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let text = NSTextField(wrappingLabelWithString: AppText.testingAlreadyRunning)
+        let text = NSTextField(wrappingLabelWithString: ending ? AppText.testingOtherCopyEnding : AppText.testingAlreadyRunning)
         text.frame = CGRect(x: 20, y: 56, width: 380, height: 44)
         let button = NSButton(title: AppText.testingRemovedDone, target: nil, action: nil)
         button.frame = CGRect(x: 310, y: 14, width: 90, height: 32)

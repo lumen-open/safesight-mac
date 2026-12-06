@@ -190,6 +190,10 @@ public final class DisplayCoverage {
     public private(set) var causes: [UInt32: FaultCause] = [:]
     /// The detector could not load: every display is covered whole, including displays that appear later.
     public var detectorFailed = false
+    /// A copy of the Testing edition that took over from a stuck copy waits for that copy to end: no plan is accepted,
+    /// so every display stays covered whole whatever is judged (the stuck copy's covers are on screen until it ends,
+    /// and a frame showing them must never lower a cover). Start, restart and Try again keep it.
+    public private(set) var waitingForOtherCopy = false
 
     public init(generations: GenerationCounter = GenerationCounter()) { self.generations = generations }
 
@@ -252,7 +256,7 @@ public final class DisplayCoverage {
     @discardableResult
     public func accept(_ plan: CoverPlan, generation: Int) -> Bool {
         let id = plan.display.id
-        guard holds.isEmpty, !detectorFailed, list.judged.contains(id),
+        guard holds.isEmpty, !detectorFailed, !waitingForOtherCopy, list.judged.contains(id),
               let d = list.descriptor(id), d.bounds == plan.display.bounds,
               let need = required[id], generation >= need else { return false }
         accepted[id] = plan
@@ -308,6 +312,24 @@ public final class DisplayCoverage {
 
     private func forget() { accepted = [:]; acceptedGeneration = [:] }
 
+    /// From now until `otherCopyGone`, no plan is accepted (`waitingForOtherCopy`).
+    public func waitForOtherCopy() {
+        waitingForOtherCopy = true
+        forget()
+        raise(list.ids, cause: .notYetJudged)
+    }
+
+    /// The stuck copy has ended: every display stays covered whole until a judged frame from a stream started after
+    /// this moment. Returns the lowest generation such a frame can have.
+    @discardableResult
+    public func otherCopyGone() -> Int {
+        waitingForOtherCopy = false
+        forget()
+        let next = generations.current + 1
+        raise(list.ids, cause: .notYetJudged)
+        return next
+    }
+
     /// Frames for these displays must come from a stream started from now on.
     private func raise(_ ids: [UInt32], cause: FaultCause) {
         let next = generations.current + 1
@@ -315,5 +337,30 @@ public final class DisplayCoverage {
             required[id] = max(required[id] ?? 0, next)
             causes[id] = cause
         }
+    }
+}
+
+/// The judging side of a copy of the Testing edition that took over from a stuck copy: no frame is judged while the stuck
+/// copy runs (its covers may be in what is captured), and afterwards only frames of streams started once it had ended
+/// (`from`), with everything judged before forgotten at the first of them, so no cover counts a clean round seen earlier.
+public struct OtherCopyGate: Sendable {
+    public private(set) var waiting = false
+    public private(set) var from = 0
+    private var fresh = false
+
+    public init() {}
+
+    /// The stuck copy is running: nothing is judged.
+    public mutating func wait() { waiting = true; from = 0; fresh = false }
+
+    /// The stuck copy has ended: frames of stream `generation` or later may be judged.
+    public mutating func gone(from generation: Int) { waiting = false; from = generation; fresh = true }
+
+    /// Whether a frame of stream `generation` may be judged, and whether what was judged before must be forgotten first.
+    public mutating func admit(_ generation: Int) -> (judge: Bool, forgetFirst: Bool) {
+        guard !waiting, generation >= from else { return (false, false) }
+        let first = fresh
+        fresh = false
+        return (true, first)
     }
 }

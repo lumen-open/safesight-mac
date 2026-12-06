@@ -175,18 +175,23 @@ public enum LastRun: Equatable, Sendable {
     case endedItself(at: Date, since: Date?, tried: Bool)
     /// It stopped responding at this time after starting again `times` times in the window, so it stayed ended.
     case stayedClosed(at: Date, times: Int)
+    /// It stopped responding at this time and could not count this start in the restart ledger, so it stayed ended.
+    case notCounted(at: Date, since: Date?)
     /// It ended without being quit, and without the stall note: it had been running since this time. `cameBack`: that
     /// run had itself started again by itself after a stall (the starts in the window then), or 0.
     case closedUnexpectedly(since: Date, cameBack: Int)
 
     /// `note`: the stall note's time. `running`: the running note's line. `handover`: what the handover file holds
-    /// (how the stall's end went). Each keeps what its note said.
+    /// (how the stall's end went); it counts only if it names the run the running note names. Each keeps what its note
+    /// said.
     public static func from(note: Date?, running: StallNote.Running?, handover: [HandoverLine] = []) -> LastRun? {
         let since = running.map { Date(timeIntervalSince1970: TimeInterval($0.since)) }
         if let note {
+            let run = running?.pid
             switch handover.first {
-            case .limit?: return .stayedClosed(at: note, times: HandoverRule.limit)
-            case .handover?: return .endedItself(at: note, since: since, tried: true)
+            case let .limit(p, _)? where p == run: return .stayedClosed(at: note, times: HandoverRule.limit)
+            case let .nocount(p, _)? where p == run: return .notCounted(at: note, since: since)
+            case let .handover(p, _)? where p == run: return .endedItself(at: note, since: since, tried: true)
             default: return .endedItself(at: note, since: since, tried: false)
             }
         }
@@ -202,6 +207,7 @@ public enum LastRun: Equatable, Sendable {
             return tried ? AppText.testingEndedItselfTried(at: format(at)) : AppText.testingEndedItself(at: format(at))
         case let .stayedClosed(at, times):
             return AppText.testingStayedClosed(at: format(at), times: times, minutes: HandoverRule.window / 60)
+        case let .notCounted(at, _): return AppText.testingNotCounted(at: format(at))
         case let .closedUnexpectedly(since, back):
             return back > 0 ? AppText.testingClosedUnexpectedlyAfterComingBack(since: format(since))
                             : AppText.testingClosedUnexpectedly(since: format(since))
@@ -221,6 +227,9 @@ public enum LastRun: Equatable, Sendable {
                 + (since.map { " (running since \(iso.string(from: $0)))" } ?? "")
         case let .stayedClosed(at, times):
             return "stopped responding at \(iso.string(from: at)) and stayed closed after starting again \(times) times in \(minutes) minutes"
+        case let .notCounted(at, since):
+            return "stopped responding at \(iso.string(from: at)) and stayed closed: its restarts could not be counted"
+                + (since.map { " (running since \(iso.string(from: $0)))" } ?? "")
         case let .closedUnexpectedly(since, back):
             return "closed without being quit (running since \(iso.string(from: since))"
                 + (back > 0 ? ", after starting again by itself" : "") + ")"

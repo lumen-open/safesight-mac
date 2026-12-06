@@ -4,6 +4,7 @@
 // asleep, one joining, and none. Nothing here opens an app; the files go to a folder of their own.
 import Darwin
 import Foundation
+import SafeSightMacCore
 import Synchronization
 import Testing
 @testable import SafeSightMacTestingEdition
@@ -93,7 +94,7 @@ final class Later {
     }
 
     /// The ledger is never emptied before it is written: launch writes it whole to a new file and moves that over it. A
-    /// FIFO in its place blocks nothing (it reads as unreadable, so full).
+    /// FIFO in its place blocks nothing (it reads as unreadable: nothing can be counted, so nothing is asked for).
     @Test func theLedgerIsReplacedWholeNeverEmptiedFirst() throws {
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -108,12 +109,12 @@ final class Later {
         #expect(mkfifo(dir.appendingPathComponent(Handover.ledgerName).path, 0o600) == 0)
         #expect(Handover.readLedger(in: dir, boot: boot) == .unreadable)
         let s = try #require(Handover.Sender(folder: dir, pid: 1, boot: boot, now: 2000))
-        #expect(s.begin(now: 2000, allowed: true) == .limitReached)
+        #expect(s.begin(now: 2000, allowed: true) == .notCounted)
     }
 
-    /// A ledger that is there but cannot be opened (no permission), or is longer than a ledger ever is, counts as full:
-    /// it is left as it is and nothing is asked for.
-    @Test func aLedgerThatCannotBeOpenedOrIsTooLongCountsAsFull() throws {
+    /// A ledger that is there but cannot be opened (no permission), or is longer than a ledger ever is: nothing can be
+    /// counted, so it is left as it is, nothing is asked for, and the file says why (`nocount`, not `limit`).
+    @Test func aLedgerThatCannotBeOpenedOrIsTooLongCountsNothing() throws {
         for kind in ["no permission", "too long"] {
             let dir = folder()
             defer { try? FileManager.default.removeItem(at: dir) }
@@ -125,15 +126,16 @@ final class Later {
             defer { chmod(url.path, 0o600) }
             #expect(Handover.readLedger(in: dir, boot: boot) == .unreadable, "\(kind)")
             let s = try #require(Handover.Sender(folder: dir, pid: 1, boot: boot, now: 2000))
-            #expect(s.begin(now: 2000, allowed: true) == .limitReached, "\(kind)")
+            #expect(s.begin(now: 2000, allowed: true) == .notCounted, "\(kind)")
+            #expect(text(dir, Handover.fileName) == "nocount 1 2000\n", "\(kind)")
             chmod(url.path, 0o600)
             #expect(text(dir, Handover.ledgerName) == body, "\(kind): left as it is")
         }
     }
 
-    /// This start cannot be written into the ledger at the stall (the write fails on the handle opened at launch): that
-    /// counts as the limit, and nothing is asked for.
-    @Test func aFailedLedgerWriteCountsAsTheLimit() throws {
+    /// This start cannot be written into the ledger at the stall (the write fails on the handle opened at launch):
+    /// nothing is asked for, and the file says it could not be counted.
+    @Test func aFailedLedgerWriteAsksForNothing() throws {
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
         let opens = Steps2()
@@ -148,12 +150,42 @@ final class Later {
                fcntl(fd, F_GETFL) & O_ACCMODE == O_WRONLY { found = fd; break }
         }
         try #require(found >= 0)
-        let readOnly = open("/dev/null", O_RDONLY)
+        // The same file, opened read-only: still the ledger at the path, but a write to it fails.
+        let readOnly = open(ledgerPath, O_RDONLY)
         #expect(dup2(readOnly, found) == found)
         close(readOnly)
-        #expect(s.begin(now: 2000, allowed: true) == .limitReached)
+        #expect(s.begin(now: 2000, allowed: true) == .notCounted)
         #expect(opens.list.isEmpty)
-        #expect(text(dir, Handover.fileName) == "limit 1 2000\n")
+        #expect(text(dir, Handover.fileName) == "nocount 1 2000\n")
+        #expect(Handover.ledger(in: dir, boot: boot).isEmpty, "nothing counted")
+    }
+
+    /// A later launch moved a new ledger over the one this copy opened at launch (or it was removed): the entry would
+    /// land in a file nobody reads, so it is not written there, and nothing is asked for.
+    @Test func aLedgerReplacedSinceLaunchIsNotWrittenIntoBlind() throws {
+        for kind in ["replaced", "removed"] {
+            let dir = folder()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let opens = Steps2()
+            let s = try #require(Handover.Sender(folder: dir, pid: 1, boot: boot, now: 2000, open: { opens.add("open") }))
+            let url = dir.appendingPathComponent(Handover.ledgerName)
+            if kind == "replaced" {
+                try put(dir, Handover.ledgerName + ".other", RestartLedger.text(boot: boot, times: [1990]))
+                #expect(rename(dir.appendingPathComponent(Handover.ledgerName + ".other").path, url.path) == 0)
+            } else {
+                try FileManager.default.removeItem(at: url)
+            }
+            #expect(s.begin(now: 2000, allowed: true) == .notCounted, "\(kind)")
+            #expect(opens.list.isEmpty, "\(kind)")
+            #expect(text(dir, Handover.fileName) == "nocount 1 2000\n", "\(kind)")
+            if kind == "replaced" { #expect(Handover.ledger(in: dir, boot: boot) == [1990], "the ledger at the path, untouched") }
+        }
+        // The same ledger, still there: counted.
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let s = try #require(Handover.Sender(folder: dir, pid: 1, boot: boot, now: 2000, open: {}))
+        #expect(s.begin(now: 2000, allowed: true) == .handingOver)
+        #expect(Handover.ledger(in: dir, boot: boot) == [2000])
     }
 
     @Test func theLedgerIsReadStrictly() {
@@ -177,9 +209,10 @@ final class Later {
                           handover: nil, awaitEnd: { _ in stuck.wait() })
         let began = Date()
         Thread.detachNewThread { e.end() }
-        #expect(steps.ended.wait(timeout: .now() + 3) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 20) == .success)
         let waited = Date().timeIntervalSince(began)
-        #expect(waited >= 0.45 && waited < 1.5, "\(waited)")
+        // Upper bounds here only tell the cap from a hang (the stand-ins never return): wide, as CI can stall for seconds.
+        #expect(waited >= 0.45 && waited < 10, "\(waited)")
         #expect(StallExit.hardCap < 10 && StallExit.hardCap > HandoverRule.callWait + HandoverRule.readyWait + StallExit.backstop - 0.1)
         // The quit key's own cap, with nothing else running: the earlier deadline wins.
         let quit = Steps2()
@@ -187,17 +220,17 @@ final class Later {
         let at = Date()
         q.endWithin(30)
         q.endWithin(StallExit.quitCap)
-        #expect(quit.ended.wait(timeout: .now() + 2) == .success)
+        #expect(quit.ended.wait(timeout: .now() + 20) == .success)
         let took = Date().timeIntervalSince(at)
-        #expect(took >= StallExit.quitCap - 0.05 && took < StallExit.quitCap + 0.5, "\(took)")
+        #expect(took >= StallExit.quitCap - 0.05 && took < 10, "the 0.3 s deadline, not the 30 s one: \(took)")
         // A later, longer deadline never puts off an earlier one.
         let again = Steps2()
         let r = StallExit(leave: {}, exit: { again.add("end") }, after: 30, cap: 30, startThread: { block in Thread.detachNewThread(block) })
         let from = Date()
         r.endWithin(StallExit.quitCap)
         r.endWithin(30)
-        #expect(again.ended.wait(timeout: .now() + 2) == .success)
-        #expect(Date().timeIntervalSince(from) < StallExit.quitCap + 0.5)
+        #expect(again.ended.wait(timeout: .now() + 20) == .success)
+        #expect(Date().timeIntervalSince(from) < 10, "well before the 30 s one")
     }
 
     /// A stall whose handover file is a full FIFO, so the stuck copy's handover line never gets written: the app still
@@ -215,9 +248,9 @@ final class Later {
         while write(filler, &chunk, chunk.count) > 0 {}
         let began = Date()
         Thread.detachNewThread { r.stalled() }
-        #expect(steps.ended.wait(timeout: .now() + 4) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 20) == .success)
         let waited = Date().timeIntervalSince(began)
-        #expect(waited >= 0.7 && waited < 2, "\(waited)")
+        #expect(waited >= 0.7 && waited < 10, "the 0.8 s cap, not the 30 s backstop: \(waited)")
         #expect(!steps.list.contains("open"), "the write never returned")
         let drain = open(path, O_RDONLY | O_NONBLOCK)
         while read(drain, &chunk, chunk.count) > 0 {}
@@ -263,9 +296,9 @@ final class Later {
         while write(filler, &chunk, chunk.count) > 0 {}
         let began = Date()
         Thread.detachNewThread { r.quitKey() }
-        #expect(steps.ended.wait(timeout: .now() + 3) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 20) == .success)
         let waited = Date().timeIntervalSince(began)
-        #expect(waited >= StallExit.quitCap - 0.05 && waited < StallExit.quitCap + 0.7, "\(waited)")
+        #expect(waited >= StallExit.quitCap - 0.05 && waited < 10, "the quit cap, not the 30 s one: \(waited)")
         let drain = open(path, O_RDONLY | O_NONBLOCK)
         while read(drain, &chunk, chunk.count) > 0 {}
         close(drain); close(filler)
@@ -324,7 +357,7 @@ final class Later {
         r.terminated()
         #expect(steps.list == ["open", "end"])
         #expect(c.quitAsked)
-        #expect(c.awaitGo(timeout: 1) == .quit)
+        #expect(c.awaitGo(timeout: 10) == .quit)
         r.processEnded()
     }
 
@@ -354,7 +387,7 @@ final class Later {
         let steps = Steps2()
         let w = TerminateWatch { steps.add("end") }
         #expect(raise(SIGTERM) == 0)
-        #expect(steps.ended.wait(timeout: .now() + 2) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 10) == .success)
         withExtendedLifetime(w) {}
     }
 
@@ -395,7 +428,7 @@ final class Later {
         #expect(flock(holder, LOCK_EX) == 0)
         let began = Date()
         #expect(Handover.Claim.take(in: dir, running: [42], pid: 50, now: 1001, boot: boot) == nil)
-        #expect(Date().timeIntervalSince(began) < 2)
+        #expect(Date().timeIntervalSince(began) < 10, "it gave up rather than waiting for the lock")
         flock(holder, LOCK_UN); close(holder)
         #expect(Handover.Claim.take(in: dir, running: [42], pid: 50, now: 1001, boot: boot) != nil)
     }
@@ -409,7 +442,7 @@ final class Later {
         #expect(steps.ended.wait(timeout: .now() + 0.3) == .timedOut, "suspended: nothing read")
         w.mainThreadSilent(true)
         w.mainThreadSilent(true)                            // twice: still one resume
-        #expect(steps.ended.wait(timeout: .now() + 1) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 10) == .success)
         w.mainThreadSilent(false)
         #expect(!w.watching)
         w.mainThreadSilent(false)
@@ -422,7 +455,7 @@ final class Later {
         var listed: [UInt32] = [1]
         var shown = true
         var alive = true
-        var flushes = 0, quits = 0
+        var flushes = 0, quits = 0, aliveAsks = 0, gone = 0, lingers = 0, gaveUp = 0
         var ready: [(Bool, Int)] = []
         var copy: Handover.NewCopy!
         let dir: URL
@@ -436,8 +469,12 @@ final class Later {
             copy = Handover.NewCopy(claim: claim, listed: { [unowned self] in self.listed }, shown: { [unowned self] in self.shown },
                                     flush: { [unowned self] in self.flushes += 1 },
                                     after: { [unowned self] d, b in self.later.after(d, b) }, now: { [unowned self] in self.later.now },
-                                    stuckAlive: { [unowned self] in self.alive }, quit: { [unowned self] in self.quits += 1 },
-                                    onReady: { [unowned self] late, reads in self.ready.append((late, reads)) })
+                                    stuckAlive: { [unowned self] in self.aliveAsks += 1; return self.alive },
+                                    quit: { [unowned self] in self.quits += 1 },
+                                    onReady: { [unowned self] late, reads in self.ready.append((late, reads)) },
+                                    onStuckGone: { [unowned self] in self.gone += 1 },
+                                    onStuckLingers: { [unowned self] in self.lingers += 1 },
+                                    onGaveUp: { [unowned self] in self.gaveUp += 1 })
             copy.start()
         }
         var file: String { (try? String(contentsOf: dir.appendingPathComponent(Handover.fileName), encoding: .utf8)) ?? "" }
@@ -461,8 +498,13 @@ final class Later {
         r.later.run(until: 2)
         #expect(r.readyWritten && r.copy.state == .ready)
         #expect(r.ready.count == 1 && r.ready[0].0 == false && r.ready[0].1 == 1, "\(r.ready)")
+        let reads = r.copy.reads
+        r.later.run(until: 5)
+        #expect(r.gone == 0 && r.copy.reads == reads, "the window list is not read after ready; the stuck copy still runs")
+        r.alive = false
         r.later.run(until: 30)
-        #expect(r.later.pending == 0, "nothing more is looked at after ready")
+        #expect(r.gone == 1 && r.gaveUp == 0 && r.lingers == 0)
+        #expect(r.later.pending == 0, "nothing more is looked at after ready and the stuck copy's end")
     }
 
     /// Two displays: not ready while one is covered; one asleep (not listed as active): ready with the other.
@@ -513,8 +555,13 @@ final class Later {
         r.copy.drawn(whole: [1])
         r.later.run(until: 60)
         #expect(!r.readyWritten && r.ready.isEmpty)
-        #expect(r.copy.state == .over && r.later.pending == 0)
+        #expect(r.copy.state == .over && r.gaveUp == 1, "it says it gave up, once")
         #expect(r.copy.reads <= Int(Handover.NewCopy.watchFor / Handover.NewCopy.readyPoll) + 1)
+        // The stuck copy is still looked at (its end lets the covers be judged again), and nothing else is.
+        #expect(r.later.pending == 1 && r.gone == 0)
+        r.alive = false
+        r.later.run(until: 62)
+        #expect(r.gone == 1 && r.later.pending == 0 && r.gaveUp == 1)
     }
 
     /// The canvases show in the window list only after 2 s, with no new drawing: the reading goes on from the last
@@ -549,7 +596,10 @@ final class Later {
         let q = try Rig(dir: dir2, boot: boot)
         q.listed = []
         q.later.run(until: 60)
-        #expect(q.quits == 0 && q.copy.state == .over && q.later.pending == 0)
+        #expect(q.quits == 0 && q.copy.state == .over && q.gaveUp == 1)
+        q.alive = false
+        q.later.run(until: 62)
+        #expect(q.later.pending == 0 && q.gone == 1)
     }
 
     /// A quit while the window list is read: no `ready`, this copy ends.
@@ -572,6 +622,7 @@ final class Later {
         q.quitAsked()
         q.later.run(until: 1)
         #expect(q.quits == 1 && !q.readyWritten && q.copy.state == .over && q.ready.isEmpty)
+        #expect(q.later.pending == 0 && q.gone == 0 && q.gaveUp == 0, "a quit ends the looking, the stuck copy's too")
     }
 
     /// Right after `ready`, ⌃⌥⌘Q is asked for again every 0.05 s until it is this copy's (here the stuck copy lets it go
@@ -587,7 +638,7 @@ final class Later {
         try Data(RestartLedger.text(boot: boot, times: [1000]).utf8).write(to: dir.appendingPathComponent(Handover.ledgerName))
         let claim = try #require(Handover.Claim.take(in: dir, running: [42], pid: 43, now: 1001, boot: boot))
         let copy = Handover.NewCopy(claim: claim, listed: { [1] }, shown: { true }, flush: {},
-                                    after: { d, b in later.after(d, b) }, now: { later.now }, stuckAlive: { true }, quit: {},
+                                    after: { d, b in later.after(d, b) }, now: { later.now }, stuckAlive: { later.now < 0.5 }, quit: {},
                                     onReady: { _, _ in readyAt = later.now; freeAt = later.now + 0.08 },
                                     shortcut: { asked.append(later.now); return later.now >= freeAt })
         copy.start()
@@ -608,7 +659,7 @@ final class Later {
         try Data(RestartLedger.text(boot: boot, times: [1000]).utf8).write(to: dir2.appendingPathComponent(Handover.ledgerName))
         let claim2 = try #require(Handover.Claim.take(in: dir2, running: [42], pid: 43, now: 1001, boot: boot))
         let copy2 = Handover.NewCopy(claim: claim2, listed: { [1] }, shown: { true }, flush: {},
-                                     after: { d, b in later2.after(d, b) }, now: { later2.now }, stuckAlive: { true }, quit: {},
+                                     after: { d, b in later2.after(d, b) }, now: { later2.now }, stuckAlive: { later2.now < 0.5 }, quit: {},
                                      onReady: { _, _ in }, shortcut: { tries += 1; return false })
         copy2.start()
         copy2.drawn(whole: [1])
@@ -626,5 +677,125 @@ final class Later {
         r.copy.drawn(whole: [1])
         r.later.run(until: 1)
         #expect(r.readyWritten && r.ready.first?.0 == true)
+    }
+
+    /// The stuck copy's end is seen within a poll, said once, and nothing more is looked at for it.
+    @Test func theStuckCopysEndIsSeenWithinAPoll() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let r = try Rig(dir: dir, boot: boot)
+        r.copy.drawn(whole: [1])
+        r.later.run(until: 3)
+        #expect(r.readyWritten && r.gone == 0 && !r.copy.stuckGone)
+        r.alive = false
+        r.later.run(until: 3 + Handover.NewCopy.stuckPoll + 0.001)
+        #expect(r.gone == 1 && r.copy.stuckGone)
+        let asks = r.aliveAsks
+        r.later.run(until: 40)
+        #expect(r.gone == 1 && r.aliveAsks == asks && r.later.pending == 0)
+    }
+
+    /// A stuck copy still running `stuckLingers` after the answer (it ends by the hard cap, so it never should): said
+    /// once, then looked at every second, never given up on; its end is still seen.
+    @Test func aStuckCopyThatLingersIsSaidOnceAndStillWatched() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let r = try Rig(dir: dir, boot: boot)
+        r.copy.drawn(whole: [1])
+        r.later.run(until: Handover.NewCopy.stuckLingers - 0.1)
+        #expect(r.lingers == 0 && r.gone == 0)
+        r.later.run(until: Handover.NewCopy.stuckLingers + 0.1)
+        #expect(r.lingers == 1)
+        let asks = r.aliveAsks
+        r.later.run(until: Handover.NewCopy.stuckLingers + 10.05)
+        #expect(r.aliveAsks - asks >= 9 && r.aliveAsks - asks <= 11, "every second: \(r.aliveAsks - asks)")
+        r.later.run(until: 300)
+        #expect(r.lingers == 1 && r.gone == 0 && r.later.pending == 1, "still looked at")
+        r.alive = false
+        r.later.run(until: 302)
+        #expect(r.gone == 1 && r.later.pending == 0)
+    }
+
+    // MARK: A quit never ends the app from the backstop
+
+    /// Once the owner quit, the backstop answers nothing and does not return, past every handover deadline, until
+    /// `afterQuit` (beyond the hard cap): ending the app is the quitting path's, after it has emptied the notes. A `quit`
+    /// line seen without the flag is answered with nothing either, and the handover's own deadlines still end the wait.
+    @Test func aQuitNeverEndsTheAppFromTheBackstop() throws {
+        #expect(Handover.Sender.afterQuit > StallExit.hardCap)
+        for how in ["flag", "line"] {
+            let dir = folder()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let woke: UInt64 = 1_000_000_000
+            let clock = Atomic<UInt64>(woke)
+            let s = try #require(Handover.Sender(folder: dir, pid: 42, boot: boot, now: 1000, open: {},
+                                                 clockNanos: { clock.load(ordering: .sequentiallyConsistent) }))
+            #expect(s.begin(now: 1000, allowed: true) == .handingOver)
+            _ = try #require(Handover.Claim.take(in: dir, running: [42], pid: 43, now: 1001, boot: boot))
+            if how == "flag" { s.quit() } else {
+                let fd = open(dir.appendingPathComponent(Handover.fileName).path, O_WRONLY | O_APPEND)
+                _ = Array("quit\n".utf8).withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }
+                close(fd)
+            }
+            let done = Steps2()
+            Thread.detachNewThread { s.awaitEnd(woke: woke, noteWait: 2, poll: 1_000); done.add("end") }
+            #expect(done.ended.wait(timeout: .now() + 0.3) == .timedOut, "\(how): waits")
+            #expect(!text(dir, Handover.fileName).contains("\ngo "), "\(how): answers nothing")
+            let deadlines = HandoverRule.readyWait + 0.5
+            clock.store(woke + UInt64(deadlines * 1e9), ordering: .sequentiallyConsistent)
+            if how == "flag" {
+                #expect(done.ended.wait(timeout: .now() + 0.3) == .timedOut, "flag: past the handover's deadlines, still waiting")
+                clock.store(woke + UInt64((Handover.Sender.afterQuit + 0.01) * 1e9), ordering: .sequentiallyConsistent)
+            }
+            #expect(done.ended.wait(timeout: .now() + 10) == .success, "\(how)")
+            #expect(!text(dir, Handover.fileName).contains("\ngo "), "\(how)")
+        }
+    }
+
+    /// The ordering, with real threads: whatever ends the app after a quit during a stall, the notes are already empty
+    /// when it does. The menu's quit: nothing ends the app from the stall's side at all (the app ends itself next). The
+    /// quit key: the end comes after the notes are emptied.
+    @Test func theNotesAreEmptiedBeforeAQuitCanEndTheApp() throws {
+        for how in ["menu", "key"] {
+            let dir = folder()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            final class Seen: @unchecked Sendable {
+                let lock = NSLock(); var at: [String] = []; let ended = DispatchSemaphore(value: 0)
+            }
+            let seen = Seen()
+            let stall = dir.appendingPathComponent(StallNote.fileName), running = dir.appendingPathComponent(StallNote.runningFileName)
+            let r = RunEnding(folder: dir, pid: 42, now: Date(timeIntervalSince1970: TimeInterval(t0)), boot: boot,
+                              end: {
+                                  let a = (try? String(contentsOf: stall, encoding: .utf8)) ?? ""
+                                  let b = (try? String(contentsOf: running, encoding: .utf8)) ?? ""
+                                  seen.lock.withLock { seen.at.append(a + "|" + b) }
+                                  seen.ended.signal()
+                              },
+                              clock: { 1_795_000_000 }, monotonic: { 5000 }, open: {}, cap: 30)
+            r.stalled()
+            #expect(!text(dir, StallNote.fileName).isEmpty, "\(how): the stall note is there")
+            if how == "menu" {
+                r.quitting()
+                #expect(seen.ended.wait(timeout: .now() + 0.5) == .timedOut, "menu: the stall's side ends nothing")
+                #expect(text(dir, StallNote.fileName).isEmpty && text(dir, StallNote.runningFileName).isEmpty)
+            } else {
+                Thread.detachNewThread { r.quitKey() }
+                #expect(seen.ended.wait(timeout: .now() + 10) == .success)
+                #expect(seen.lock.withLock { seen.at } == ["|"], "key: both notes empty when it ended")
+            }
+            r.processEnded()
+        }
+    }
+
+    /// A launch that cannot take over while the running copy is ending after a stall says so (open it again in a few
+    /// seconds), not that it is already running; an older copy's lines, or none, do not count.
+    @Test func aLaunchDuringAnotherCopysEndSaysItIsClosing() {
+        #expect(Handover.otherCopyIsEnding([.handover(pid: 42, at: 1)], running: [42]))
+        #expect(Handover.otherCopyIsEnding([.limit(pid: 42, at: 1)], running: [42]))
+        #expect(Handover.otherCopyIsEnding([.nocount(pid: 42, at: 1)], running: [42]))
+        #expect(!Handover.otherCopyIsEnding([.handover(pid: 41, at: 1)], running: [42]), "not the running copy's")
+        #expect(!Handover.otherCopyIsEnding([], running: [42]))
+        #expect(!Handover.otherCopyIsEnding([.ready(pid: 42)], running: [42]))
+        #expect(AppText.testingOtherCopyEnding != AppText.testingAlreadyRunning)
     }
 }

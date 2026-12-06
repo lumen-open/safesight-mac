@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// How the Testing edition starts again after its stall watchdog ends it, with no moment uncovered: the stuck copy asks
-// Launch Services for a new copy of the app and keeps its own covers up, frozen, until the new copy says its covers are
-// on screen; only then does it end (docs/TESTING-EDITION.md).
+// How the Testing edition starts again after its stall watchdog ends it: the stuck copy asks Launch Services for a new
+// copy of the app and keeps its own covers up, frozen, until the new copy says its covers are on screen over every
+// display macOS lists; only then does it end. The new copy keeps every display covered whole until the stuck copy has
+// ended and a frame captured after that has been judged (docs/TESTING-EDITION.md).
 //
 // Two small files in the app's own folder carry everything (the sandbox drops launch arguments):
 //
 // - The handover file (`handover.txt`), one line per step:
 //     handover <pid> <t>    the stuck copy, at the end: a new copy may take over from it
 //     limit <pid> <t>       the stuck copy, at the end: it has started again too often, so it ends without one
+//     nocount <pid> <t>     the stuck copy, at the end: it could not count this start in the ledger, so it ends without one
 //     claim <pid> <token>   the new copy, at launch: it takes this handover (once only)
 //     go <token>            the stuck copy, from its backstop thread: yes, that claim is answered by the copy that is stuck
 //     ready <pid>           the new copy: every display is covered whole and on screen
@@ -35,11 +37,12 @@ import Darwin
 import Foundation
 import Synchronization
 
-/// Seconds since the Mac started, counting sleep: the clock the handover and the restart ledger use. Setting the date
-/// and time does not move it.
+/// Seconds since the Mac started, counting sleep: the clock the handover and the restart ledger use. It is
+/// `CLOCK_MONOTONIC_RAW`, which Apple's clock_gettime(3) describes as "unaffected by frequency or time adjustments", and
+/// only `CLOCK_REALTIME` can be set: setting the date and time neither steps nor slews it.
 public enum Monotonic {
-    public static func now() -> Int { Int(clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1_000_000_000) }
-    public static func nanos() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
+    public static func now() -> Int { Int(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000_000) }
+    public static func nanos() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
 
     /// This boot's session identifier (`kern.bootsessionuuid`), or the boot time if that cannot be read.
     public static func bootID() -> String {
@@ -88,6 +91,8 @@ public enum HandoverRule {
 public enum HandoverLine: Equatable, Sendable {
     case handover(pid: Int32, at: Int)
     case limit(pid: Int32, at: Int)
+    /// This start could not be counted in the ledger, so no new copy was asked for.
+    case nocount(pid: Int32, at: Int)
     case claim(pid: Int32, token: String)
     case go(token: String)
     case ready(pid: Int32)
@@ -97,6 +102,7 @@ public enum HandoverLine: Equatable, Sendable {
         switch self {
         case let .handover(pid, at): return "handover \(pid) \(at)\n"
         case let .limit(pid, at): return "limit \(pid) \(at)\n"
+        case let .nocount(pid, at): return "nocount \(pid) \(at)\n"
         case let .claim(pid, token): return "claim \(pid) \(token)\n"
         case let .go(token): return "go \(token)\n"
         case let .ready(pid): return "ready \(pid)\n"
@@ -112,6 +118,7 @@ public enum HandoverLine: Equatable, Sendable {
             switch (w.first, w.count) {
             case ("handover", 3): if let p = pid(w[1]), let t = Int(w[2]) { return .handover(pid: p, at: t) }
             case ("limit", 3): if let p = pid(w[1]), let t = Int(w[2]) { return .limit(pid: p, at: t) }
+            case ("nocount", 3): if let p = pid(w[1]), let t = Int(w[2]) { return .nocount(pid: p, at: t) }
             case ("claim", 3): if let p = pid(w[1]), Handover.isToken(w[2]) { return .claim(pid: p, token: w[2]) }
             case ("go", 2): if Handover.isToken(w[1]) { return .go(token: w[1]) }
             case ("ready", 2): if let p = pid(w[1]) { return .ready(pid: p) }
@@ -255,6 +262,16 @@ public enum Handover {
         return out >= 0 ? out : nil
     }
 
+    /// Whether another copy that is running (`running`) is ending after a stall: the handover file's first line is its
+    /// handover, `limit` or `nocount`. A launch that cannot take over then says to open the app again in a moment,
+    /// rather than that it is already running.
+    public static func otherCopyIsEnding(_ lines: [HandoverLine], running: [Int32]) -> Bool {
+        switch lines.first {
+        case let .handover(p, _)?, let .limit(p, _)?, let .nocount(p, _)?: return running.contains(p)
+        default: return false
+        }
+    }
+
     /// What the handover file says at a launch by the owner: how the last stall's end went, for the report.
     public static func leftover(in folder: URL) -> [HandoverLine] {
         guard let data = FileManager.default.contents(atPath: url(fileName, in: folder).path) else { return [] }
@@ -293,13 +310,13 @@ public enum Handover {
                 if i + 1 < lockTries { usleep(lockPoll) }
             }
             guard locked else { close(fd); return nil }
-            defer { flock(fd, LOCK_UN) }
             guard case let .times(ledger) = Handover.readLedger(in: folder, boot: boot),
                   let stuck = mayClaim(HandoverLine.parse(Handover.read(fd)), running: running, ledger: ledger, now: now) else {
-                close(fd); return nil
+                flock(fd, LOCK_UN); close(fd); return nil
             }
             let token = Handover.newToken()
             Handover.append(fd, .claim(pid: pid, token: token))
+            flock(fd, LOCK_UN)
             return Claim(fd: fd, token: token, stuckPID: stuck, pid: pid, times: HandoverRule.recent(ledger, now: now).count)
         }
 
@@ -332,23 +349,24 @@ extension Handover {
     /// A write that hangs (a stuck disk) is ended by `StallExit`'s hard cap, which does no I/O.
     public final class Sender: @unchecked Sendable {
         /// What `begin` did.
-        public enum Began: Equatable, Sendable { case handingOver, limitReached, notAllowed }
+        public enum Began: Equatable, Sendable { case handingOver, limitReached, notCounted, notAllowed }
 
         private let fd: Int32
-        /// The ledger, open for appending; -1 if it could not be read or written at launch (then no new copy is asked for).
-        private let ledgerFD: Int32
+        /// The ledger's append side (`LedgerAppender`): nothing counts if it could not be read or written at launch.
+        private let ledger: LedgerAppender
         /// The ledger's times at launch (this boot, in the window or ahead of it).
         private let earlier: UnsafeMutablePointer<Int>
         private let earlierCount: Int
-        /// "handover <pid> " and "limit <pid> ", then room for the time and a newline; and room for a ledger entry.
+        /// "handover <pid> ", "limit <pid> " and "nocount <pid> ", then room for the time and a newline.
         private let handoverLine: UnsafeMutablePointer<UInt8>, handoverPrefix: Int
         private let limitLine: UnsafeMutablePointer<UInt8>, limitPrefix: Int
-        private let ledgerLine: UnsafeMutablePointer<UInt8>
-        private static let room = 64
+        private let nocountLine: UnsafeMutablePointer<UInt8>, nocountPrefix: Int
+        static let room = 64
         /// "go " then a claim's token and a newline.
         private let goLine: UnsafeMutablePointer<UInt8>
-        /// What `awaitEnd` reads the file into.
+        /// What `awaitEnd` (the backstop's thread) reads the file into, and what `claimed` (the main thread) does.
         private let readBuffer: UnsafeMutablePointer<UInt8>
+        private let claimBuffer: UnsafeMutablePointer<UInt8>
         private static let readSize = 4096
         private let open: @Sendable () -> Void
         private let clockNanos: @Sendable () -> UInt64
@@ -376,9 +394,9 @@ extension Handover {
             case .none:
                 ledgerFD = Handover.rewriteLedger([], in: folder, boot: boot) ?? -1
             case .unreadable:
-                break                                   // counts as full: left as it is, and nothing is asked for
+                break                                   // left as it is: nothing can be counted, so nothing is asked for
             }
-            self.ledgerFD = ledgerFD
+            ledger = LedgerAppender(fd: ledgerFD, path: Handover.url(Handover.ledgerName, in: folder).path)
             kept = Array(kept.suffix(HandoverRule.limit * 4))
             earlier = .allocate(capacity: max(1, kept.count))
             for (i, t) in kept.enumerated() { earlier[i] = t }
@@ -392,40 +410,41 @@ extension Handover {
             }
             (handoverLine, handoverPrefix) = prepared("handover \(pid) ")
             (limitLine, limitPrefix) = prepared("limit \(pid) ")
-            (ledgerLine, _) = prepared("")
+            (nocountLine, nocountPrefix) = prepared("nocount \(pid) ")
             goLine = .allocate(capacity: 3 + 16 + 1)
             goLine.initialize(repeating: 0, count: 20)
             goLine[0] = 0x67; goLine[1] = 0x6f; goLine[2] = 0x20; goLine[19] = 0x0a      // "go " ... "\n"
             readBuffer = .allocate(capacity: Self.readSize)
             readBuffer.initialize(repeating: 0, count: Self.readSize)
+            claimBuffer = .allocate(capacity: Self.readSize)
+            claimBuffer.initialize(repeating: 0, count: Self.readSize)
             self.open = open
             self.clockNanos = clockNanos
         }
 
-        /// The end, on the watchdog's thread: past the limit, or if this start cannot be written whole into the ledger, a
-        /// `limit` line and nothing more; otherwise this start appended to the ledger, a `handover` line, `handingOver`
-        /// (just before the call: the running note's lock goes then) and the call to Launch Services. `allowed` false
-        /// (quit, log out, shut down): nothing is written. Once only.
+        /// The end, on the watchdog's thread. The handover file is emptied first, so it holds this end's lines only (an
+        /// older stall's would tell the next launch the wrong thing). Past the limit, a `limit` line and nothing more; if
+        /// this start cannot be written whole into the ledger, a `nocount` line and nothing more; otherwise this start
+        /// appended to the ledger, a `handover` line, `handingOver` (just before the call: the running note's lock goes
+        /// then) and the call to Launch Services. `allowed` false (quit, log out, shut down): nothing is written. Once only.
         public func begin(now: Int, allowed: Bool, handingOver: () -> Void = {}) -> Began {
-            guard allowed, !quitting.load(ordering: .sequentiallyConsistent),
-                  phase.compareExchange(expected: 0, desired: 5, ordering: .sequentiallyConsistent).exchanged else {
-                _ = phase.compareExchange(expected: 0, desired: 3, ordering: .sequentiallyConsistent)
+            let may = allowed && !quitting.load(ordering: .sequentiallyConsistent)
+            guard phase.compareExchange(expected: 0, desired: may ? 5 : 3, ordering: .sequentiallyConsistent).exchanged else {
                 return .notAllowed
             }
+            _ = ftruncate(fd, 0)
+            guard may else { return .notAllowed }
             var recent = 0
             for i in 0..<earlierCount where earlier[i] > now - HandoverRule.window { recent += 1 }
-            _ = ftruncate(fd, 0)
-            var counted = false
-            if recent < HandoverRule.limit, ledgerFD >= 0 {
-                let n = Self.digits(now, into: ledgerLine)
-                counted = write(ledgerFD, ledgerLine, n) == n
-            }
+            let full = recent >= HandoverRule.limit
+            let counted = !full && ledger.append(now)
             if !counted || quitting.load(ordering: .sequentiallyConsistent) {
                 phase.store(3, ordering: .sequentiallyConsistent)
                 if counted { return .notAllowed }
-                let n = Self.digits(now, into: limitLine + limitPrefix)
-                _ = write(fd, limitLine, limitPrefix + n)
-                return .limitReached
+                let (line, prefix) = full ? (limitLine, limitPrefix) : (nocountLine, nocountPrefix)
+                let n = Self.digits(now, into: line + prefix)
+                _ = write(fd, line, prefix + n)
+                return full ? .limitReached : .notCounted
             }
             let n = Self.digits(now, into: handoverLine + handoverPrefix)
             _ = write(fd, handoverLine, handoverPrefix + n)
@@ -440,10 +459,13 @@ extension Handover {
 
         /// The owner quit: a `quit` line, so no new copy goes on, and nothing is begun from now on. Then the caller ends
         /// the app.
+        /// The line is written before the flag is set: `awaitEnd` stops answering claims once the flag is set, and a
+        /// `begin` still deciding gives up once it sees it (its own emptying of the file can then only erase a `quit`
+        /// line that no new copy could ever need, since none was asked for).
         public func quit() {
-            quitting.store(true, ordering: .sequentiallyConsistent)
             var q: (UInt8, UInt8, UInt8, UInt8, UInt8) = (0x71, 0x75, 0x69, 0x74, 0x0a)    // "quit\n"
             _ = withUnsafeBytes(of: &q) { write(fd, $0.baseAddress!, 5) }
+            quitting.store(true, ordering: .sequentiallyConsistent)
         }
 
         /// The owner quits (the menu, the repair card, Remove, macOS, or the quit key). Before any stall's end has begun:
@@ -457,20 +479,30 @@ extension Handover {
 
         /// Whether a new copy has claimed this end's handover (read from the file; main thread, at a quit).
         public var claimed: Bool {
-            let n = pread(fd, readBuffer, Self.readSize, 0)
-            return n > 0 && Self.scan(readBuffer, count: n).token != nil
+            let n = pread(fd, claimBuffer, Self.readSize, 0)
+            return n > 0 && Self.scan(claimBuffer, count: n).token != nil
         }
+
+        /// Once the owner quit, `awaitEnd` returns only this long after it was woken: the caller ends the app itself (and
+        /// `StallExit`'s cap, at 9.5 s, before this), so a quit never ends the app from here, before the quitting path has
+        /// emptied the notes.
+        public static let afterQuit: TimeInterval = 10
 
         /// What the backstop waits for, after it is woken at `woke` (`clockNanos`). Returns when the stuck copy may end:
         /// the copy that claimed says it is ready; the call never returned in `callWait`; no new copy was ready
-        /// `readyWait` after the call returned; nothing was begun `noteWait` after waking (the note hung, or there was no
-        /// handover); or the owner quit. Meanwhile it answers the first claim (`go`). Polls every `poll` seconds. The
+        /// `readyWait` after the call returned; or nothing was begun `noteWait` after waking (the note hung, or there was
+        /// no handover). Meanwhile it answers the first claim (`go`), unless the owner quit (`quit`, or its line in the
+        /// file): then it answers nothing, and returns only `afterQuit` after waking. Polls every `poll` seconds. The
         /// deadlines are looked at before the file is; a read or write that hangs is `StallExit`'s hard cap's to end.
         public func awaitEnd(woke: UInt64, noteWait: TimeInterval, poll: useconds_t = 10_000) {
             var answered = false
             while true {
-                if quitting.load(ordering: .sequentiallyConsistent) { return }
                 let now = clockNanos()
+                if quitting.load(ordering: .sequentiallyConsistent) {
+                    if Self.past(woke, now, Self.afterQuit) { return }
+                    usleep(poll)
+                    continue
+                }
                 let begun = phase.load(ordering: .sequentiallyConsistent)
                 switch begun {
                 case 0, 5: if Self.past(woke, now, noteWait) { return }
@@ -483,7 +515,8 @@ extension Handover {
                 let n = begun == 1 || begun == 2 ? pread(fd, readBuffer, Self.readSize, 0) : 0
                 if n > 0 {
                     let seen = Self.scan(readBuffer, count: n)
-                    if seen.ready || seen.quit { return }
+                    if seen.quit { usleep(poll); continue }
+                    if seen.ready { return }
                     if let token = seen.token, !answered {
                         for i in 0..<16 { goLine[3 + i] = readBuffer[token + i] }
                         _ = write(fd, goLine, 20)
@@ -545,6 +578,34 @@ extension Handover {
             repeat { i -= 1; buffer[i] = UInt8(48 + v % 10); v /= 10 } while i > 0
             buffer[len] = 0x0a
             return len + 1
+        }
+    }
+
+    /// The restart ledger's append side, the stuck copy's only: the handle opened at launch, the ledger's path to check
+    /// it against, and room for an entry, all made at launch. At the stall it makes nothing.
+    fileprivate final class LedgerAppender: @unchecked Sendable {
+        private let fd: Int32
+        private let path: UnsafeMutablePointer<CChar>
+        private let line: UnsafeMutablePointer<UInt8>
+
+        /// `fd` -1: nothing can be counted.
+        init(fd: Int32, path: String) {
+            self.fd = fd
+            self.path = strdup(path)
+            line = .allocate(capacity: Sender.room)
+            line.initialize(repeating: 0, count: Sender.room)
+        }
+
+        /// Appends `now` (seconds, `Monotonic`). True only if it was written whole into the ledger that is at the path
+        /// now: a launch since this one may have moved a new ledger over the one the handle points at, and an entry
+        /// written there would count for nothing.
+        func append(_ now: Int) -> Bool {
+            guard fd >= 0 else { return false }
+            var opened = stat(), named = stat()
+            guard fstat(fd, &opened) == 0, stat(path, &named) == 0,
+                  opened.st_dev == named.st_dev, opened.st_ino == named.st_ino else { return false }
+            let n = Sender.digits(now, into: line)
+            return write(fd, line, n) == n
         }
     }
 

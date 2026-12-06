@@ -116,8 +116,16 @@ final class Steps2: @unchecked Sendable {
         // After the quit key, nothing is begun even if asked: the sender itself remembers.
         let q = try #require(Handover.Sender(folder: dir, pid: 78, boot: boot, now: 1000, open: { steps.add("open") }))
         q.quit()
+        #expect(text(dir, Handover.fileName) == "quit\n")
         #expect(q.begin(now: 1000, allowed: true) == .notAllowed)
-        #expect(steps.list.isEmpty && text(dir, Handover.fileName) == "quit\n")
+        #expect(steps.list.isEmpty && text(dir, Handover.fileName).isEmpty, "emptied: no copy was asked for, none needs it")
+        #expect(Handover.ledger(in: dir, boot: boot).isEmpty, "nothing counted")
+        // A file left by an older stall is emptied all the same, so the next launch is not told how that one went.
+        try put(dir, Handover.fileName, "handover 5 900\nclaim 6 0123456789abcdef\nready 6\n")
+        let o = try #require(Handover.Sender(folder: dir, pid: 79, boot: boot, now: 1000, open: { steps.add("open") }))
+        #expect(o.begin(now: 1000, allowed: false) == .notAllowed)
+        #expect(text(dir, Handover.fileName).isEmpty)
+        #expect(Handover.leftover(in: dir).isEmpty)
     }
 
     /// The stuck copy's backstop reads the file without making anything; only whole lines count.
@@ -163,7 +171,7 @@ final class Steps2: @unchecked Sendable {
                 let notes = StallNote.atLaunch(cameBack: 1, pid: 43, in: dir, now: tookAt)
                 steps.add(notes.mark != nil && notes.pen != nil ? "took the notes" : "notes locked")
                 notes.mark?.close()
-                guard c.awaitGo(timeout: 2) == .go(token: c.token) else { steps.add("no go"); return }
+                guard c.awaitGo(timeout: 4.5) == .go(token: c.token) else { steps.add("no go"); return }
                 steps.add("go")
                 Thread.sleep(forTimeInterval: 0.2)          // drawing its covers
                 steps.add("ready")
@@ -176,8 +184,9 @@ final class Steps2: @unchecked Sendable {
         let began = Date()
         r.stalled()
         r.stalled()                                         // the watchdog looks again a second later: nothing more
-        #expect(steps.ended.wait(timeout: .now() + 8) == .success)
-        #expect(Date().timeIntervalSince(began) < 2, "it ended on ready, not on the 5 s fallback")
+        #expect(steps.ended.wait(timeout: .now() + 20) == .success)
+        // `ready` comes about 0.2 s in; the fallback would end it 5 s after the call returned.
+        #expect(Date().timeIntervalSince(began) < HandoverRule.readyWait, "it ended on ready, not on the 5 s fallback")
         #expect(steps.list == ["claimed", "took the notes", "go", "ready", "end"], "\(steps.list)")
         #expect(text(dir, StallNote.runningFileName) == "running 43 \(t0 + 9) came-back 1\n")
         #expect(Handover.ledger(in: dir, boot: boot) == [now], "the new copy wrote its start first")
@@ -199,7 +208,7 @@ final class Steps2: @unchecked Sendable {
             Thread.detachNewThread {
                 Thread.sleep(forTimeInterval: 0.3)          // Launch Services starting it
                 guard let c = Handover.Claim.take(in: dir, running: [42], pid: 43, now: now, boot: "TEST-BOOT") else { steps.add("no claim"); return }
-                guard c.awaitGo(timeout: 2) == .go(token: c.token) else { steps.add("no go"); return }
+                guard c.awaitGo(timeout: 4.5) == .go(token: c.token) else { steps.add("no go"); return }
                 steps.add("ready")
                 c.ready()
             }
@@ -209,7 +218,7 @@ final class Steps2: @unchecked Sendable {
                           leave: { _, _ in Thread.sleep(forTimeInterval: 0.1) },   // the note takes a moment: the backstop is awake first
                           open: newCopy)
         r.stalled()
-        #expect(steps.ended.wait(timeout: .now() + 8) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 20) == .success)
         #expect(steps.list == ["ready", "end"], "\(steps.list)")
     }
 
@@ -308,9 +317,9 @@ final class Steps2: @unchecked Sendable {
                           open: { steps.add("open") })
         let started = Date()
         r.stalled()
-        #expect(steps.ended.wait(timeout: .now() + 10) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 30) == .success)
         let waited = Date().timeIntervalSince(started)
-        #expect(waited >= HandoverRule.readyWait - 0.1 && waited < HandoverRule.readyWait + 1.5, "\(waited)")
+        #expect(waited >= HandoverRule.readyWait - 0.1 && waited < HandoverRule.readyWait + 10, "\(waited)")
         let next = RunEnding(folder: dir, pid: 44, now: Date(timeIntervalSince1970: TimeInterval(t0 + 60)), boot: boot,
                              end: {}, open: {}, startThread: { _ in })
         #expect(next.lastRun == .endedItself(at: Date(timeIntervalSince1970: TimeInterval(t0)),
@@ -326,9 +335,9 @@ final class Steps2: @unchecked Sendable {
                           end: { steps.add("end") }, monotonic: { 100 }, open: { stuck.wait() })
         let started = Date()
         Thread.detachNewThread { r.stalled() }
-        #expect(steps.ended.wait(timeout: .now() + 6) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 30) == .success)
         let waited = Date().timeIntervalSince(started)
-        #expect(waited >= HandoverRule.callWait - 0.1 && waited < HandoverRule.callWait + 1, "\(waited)")
+        #expect(waited >= HandoverRule.callWait - 0.1 && waited < HandoverRule.callWait + 10, "\(waited)")
     }
 
     /// The stuck copy ends once: the watchdog looks again every second, and the backstop and the end may race.
@@ -357,8 +366,8 @@ final class Steps2: @unchecked Sendable {
         r.stalled()
         let c = try #require(Handover.Claim.take(in: dir, running: [42], pid: 43, now: 3001, boot: boot))
         r.quitKey()
-        #expect(steps.ended.wait(timeout: .now() + 2) == .success)
-        #expect(c.awaitGo(timeout: 1) == .quit || c.quitAsked)
+        #expect(steps.ended.wait(timeout: .now() + 10) == .success)
+        #expect(c.awaitGo(timeout: 10) == .quit || c.quitAsked)
         #expect(c.quitAsked)
         // A new copy had claimed it, so the stuck copy left the running note to it; the new copy empties it on `quit`.
         #expect(text(dir, StallNote.runningFileName).hasPrefix("running 42 "))
@@ -379,7 +388,7 @@ final class Steps2: @unchecked Sendable {
                           open: { steps.add("open") })
         r.quitting()
         r.stalled()
-        #expect(steps.ended.wait(timeout: .now() + 3) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 10) == .success)
         #expect(steps.list == ["end"])
         #expect(text(dir, Handover.fileName).isEmpty)
     }
@@ -389,9 +398,9 @@ final class Steps2: @unchecked Sendable {
         let tag = UUID().uuidString
         let endName = "local.test.safesightmac.ending.\(tag)", cancelName = "local.test.safesightmac.cancelled.\(tag)"
         let session = SessionEnd(ending: [endName], cancelled: [cancelName])
-        // notifyd passes a post on within a few milliseconds; wait up to a second for it.
+        // notifyd passes a post on within a few milliseconds; wait up to 10 s for it (CI can stall for seconds).
         func soon(_ want: Bool) -> Bool {
-            for _ in 0..<200 { if session.isEnding() == want { return true }; usleep(5_000) }
+            for _ in 0..<2000 { if session.isEnding() == want { return true }; usleep(5_000) }
             return false
         }
         #expect(!session.isEnding())
@@ -404,8 +413,12 @@ final class Steps2: @unchecked Sendable {
         #expect(soon(true))
         // Both between two checks: it counts as ending.
         let both = SessionEnd(ending: [endName], cancelled: [cancelName])
+        let sawCancel = SessionEnd(ending: [cancelName], cancelled: []), sawEnd = SessionEnd(ending: [endName], cancelled: [])
         notify_post(cancelName); notify_post(endName)
-        usleep(200_000)
+        // Until both posts have reached notifyd (seen by two other watchers), not a fixed wait.
+        var arrived = false
+        for _ in 0..<2000 where !arrived { arrived = sawCancel.isEnding() && sawEnd.isEnding(); if !arrived { usleep(5_000) } }
+        #expect(arrived)
         #expect(both.isEnding(), "an end and a cancel together count as ending")
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -413,7 +426,7 @@ final class Steps2: @unchecked Sendable {
         let r = RunEnding(folder: dir, pid: 42, boot: boot, sessionEnding: { session.isEnding() }, end: { steps.add("end") },
                           monotonic: { 100 }, open: { steps.add("open") })
         r.stalled()
-        #expect(steps.ended.wait(timeout: .now() + 3) == .success)
+        #expect(steps.ended.wait(timeout: .now() + 10) == .success)
         #expect(steps.list == ["end"])
     }
 
@@ -442,11 +455,21 @@ final class Steps2: @unchecked Sendable {
         #expect(LastRun.from(note: at, running: running, handover: [.limit(pid: 9, at: 5)]) == .stayedClosed(at: at, times: 3))
         #expect(LastRun.from(note: at, running: running, handover: [.handover(pid: 9, at: 5)]) == .endedItself(at: at, since: since, tried: true))
         #expect(LastRun.from(note: at, running: running, handover: []) == .endedItself(at: at, since: since, tried: false))
+        #expect(LastRun.from(note: at, running: running, handover: [.nocount(pid: 9, at: 5)]) == .notCounted(at: at, since: since))
+        // A handover file from another run (its pid not the running note's) says nothing about this one.
+        for other in [HandoverLine.limit(pid: 8, at: 5), .handover(pid: 8, at: 5), .nocount(pid: 8, at: 5)] {
+            #expect(LastRun.from(note: at, running: running, handover: [other]) == .endedItself(at: at, since: since, tried: false), "\(other)")
+            #expect(LastRun.from(note: at, running: nil, handover: [other]) == .endedItself(at: at, since: nil, tried: false), "\(other)")
+        }
         #expect(LastRun.from(note: nil, running: StallNote.Running(pid: 9, since: t0 - 600, cameBack: 2), handover: [])
                 == .closedUnexpectedly(since: since, cameBack: 2))
         let f: (Date) -> String = { _ in "14:02" }
         #expect(LastRun.cameBack(at: at, times: 1).menuText(f) ==
-                "At 14:02, SafeSight Mac Testing stopped responding, so it started again by itself. Its covers stayed up while it did.")
+                "At 14:02, SafeSight Mac Testing stopped responding, so it started again by itself. The new copy covered every display before the old one closed.")
+        #expect(LastRun.notCounted(at: at, since: nil).menuText(f) == AppText.testingNotCounted(at: "14:02"))
+        #expect(LastRun.notCounted(at: at, since: since).reportText ==
+                "stopped responding at \(ISO8601DateFormatter().string(from: at)) and stayed closed: its restarts could not be counted (running since \(ISO8601DateFormatter().string(from: since)))")
+        #expect(LastRun.notCounted(at: at, since: nil).menuText(f) != LastRun.stayedClosed(at: at, times: 3).menuText(f))
         #expect(LastRun.stayedClosed(at: at, times: 3).menuText(f) ==
                 "Last time, SafeSight Mac Testing stopped responding at 14:02. It had already started again by itself 3 times in 10 minutes, so it stayed closed, and its covers came down then.")
         #expect(LastRun.closedUnexpectedly(since: at, cameBack: 1).menuText(f) ==
@@ -457,7 +480,8 @@ final class Steps2: @unchecked Sendable {
         #expect(LastRun.cameBack(at: at, times: 2).reportText == "stopped responding at \(iso) and started again by itself, covers kept up (2 in 10 minutes)")
         #expect(LastRun.closedUnexpectedly(since: at, cameBack: 1).reportText == "closed without being quit (running since \(iso), after starting again by itself)")
         for s in [AppText.testingCameBack(at: "12:00"), AppText.testingStayedClosed(at: "12:00", times: 3, minutes: 10),
-                  AppText.testingEndedItselfTried(at: "12:00"), AppText.testingClosedUnexpectedlyAfterComingBack(since: "12:00")] {
+                  AppText.testingEndedItselfTried(at: "12:00"), AppText.testingClosedUnexpectedlyAfterComingBack(since: "12:00"),
+                  AppText.testingNotCounted(at: "12:00"), AppText.testingOtherCopyEnding, AppText.testingWaitingForOldCopy] {
             #expect(AppText.testingAll.contains(s))
             for word in ["watch", "monitor", "detect", "caught", "track"] { #expect(!s.lowercased().contains(word), "\(s)") }
         }

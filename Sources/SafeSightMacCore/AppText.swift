@@ -142,7 +142,7 @@ public enum AppText {
     }
     /// Shown in the menu of a copy that took over after the last one stopped responding.
     public static func testingCameBack(at time: String) -> String {
-        "At \(time), \(testingName) stopped responding, so it started again by itself. Its covers stayed up while it did."
+        "At \(time), \(testingName) stopped responding, so it started again by itself. The new copy covered every display before the old one closed."
     }
     /// Shown in the menu when the last run stopped responding and asked to start again, and no new copy was ready before it
     /// closed (none came, or one came too late to keep the covers up).
@@ -153,6 +153,15 @@ public enum AppText {
     public static func testingStayedClosed(at time: String, times: Int, minutes: Int) -> String {
         "Last time, \(testingName) stopped responding at \(time). It had already started again by itself \(times) times in \(minutes) minutes, so it stayed closed, and its covers came down then."
     }
+    /// Shown in the menu when the last run stopped responding and could not count its starts again, so it did not start
+    /// again.
+    public static func testingNotCounted(at time: String) -> String {
+        "Last time, \(testingName) stopped responding at \(time). It couldn't keep count of how often it had started again, so it didn't start again, and its covers came down then."
+    }
+    /// Shown, and this copy quits, when it is opened while another copy is closing after it stopped responding.
+    public static let testingOtherCopyEnding = "\(testingName) is closing after it stopped responding. Open it again in a few seconds."
+    /// Shown in the menu of a copy that took over while the copy that stopped responding is still running after 15 s.
+    public static let testingWaitingForOldCopy = "The copy that stopped responding hasn't closed yet, so every display stays covered until it does."
     /// Shown in the menu when the last run, itself started again after a stall, ended without being quit.
     public static func testingClosedUnexpectedlyAfterComingBack(since time: String) -> String {
         "Last time, \(testingName) closed without being quit. It had started again by itself after it stopped responding, and had been running since \(time); its covers came down when it closed."
@@ -200,6 +209,7 @@ public enum AppText {
          testingHowItWorksTitle, testingReportMenu, testingReportTitle, testingReportIntro, testingReportNoteLabel, testingEndedItself(at: "12:00"),
          testingClosedUnexpectedly(since: "12:00"),
          testingCameBack(at: "12:00"), testingEndedItselfTried(at: "12:00"), testingStayedClosed(at: "12:00", times: 3, minutes: 10),
+         testingNotCounted(at: "12:00"), testingOtherCopyEnding, testingWaitingForOldCopy,
          testingClosedUnexpectedlyAfterComingBack(since: "12:00")] + testingHowItWorksBody
     }
 

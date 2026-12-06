@@ -20,9 +20,17 @@ extension Handover {
         /// own retry every 2 s goes on after that).
         public static let shortcutPoll: TimeInterval = 0.05
         public static let shortcutFor: TimeInterval = 3
+        /// Whether the stuck copy is still running is looked at every `stuckPoll` seconds, from the answer until it has
+        /// ended; after `stuckLingers` seconds (it ends by `StallExit.hardCap`, so it should be gone long before), the app
+        /// says so, and it is looked at every `stuckPollSlow` seconds from then on.
+        public static let stuckPoll: TimeInterval = 0.05
+        public static let stuckLingers: TimeInterval = 15
+        public static let stuckPollSlow: TimeInterval = 1
 
         public enum State: Equatable { case waiting, confirming, ready, over }
         public private(set) var state = State.waiting
+        /// Whether the stuck copy has ended (it had, when `onStuckGone` was called).
+        public private(set) var stuckGone = false
         /// Reads of the window list so far (all rounds).
         public private(set) var reads = 0
 
@@ -36,6 +44,9 @@ extension Handover {
         private let quit: () -> Void
         private let onReady: (_ late: Bool, _ reads: Int) -> Void
         private let shortcut: () -> Bool
+        private let onStuckGone: () -> Void
+        private let onStuckLingers: () -> Void
+        private let onGaveUp: () -> Void
         private var startedAt: TimeInterval = 0
         private var lastWhole: [UInt32] = []
 
@@ -44,26 +55,56 @@ extension Handover {
         /// main thread. `now`: seconds, any steady clock. `stuckAlive`: whether the stuck copy is still running. `quit`:
         /// the owner quit during the stall (it ends this copy). `onReady`: `ready` was written; `late` if the stuck copy
         /// had already ended (its covers came down before this copy's were up). `shortcut`: asks for ⌃⌥⌘Q again and says
-        /// whether it is this copy's now.
+        /// whether it is this copy's now. `onStuckGone`: the stuck copy has ended (once): until then every display stays
+        /// covered whole, whatever is judged, since its covers may be in what is captured. `onStuckLingers`: it is still
+        /// running `stuckLingers` after the answer (once). `onGaveUp`: no `ready` will be written (the canvases were never
+        /// seen in time), so the stuck copy ends by its own wait, its covers coming down before these were seen.
         public init(claim: Claim, listed: @escaping () -> [UInt32], shown: @escaping () -> Bool, flush: @escaping () -> Void,
                     after: @escaping (TimeInterval, @escaping () -> Void) -> Void, now: @escaping () -> TimeInterval,
                     stuckAlive: @escaping () -> Bool, quit: @escaping () -> Void,
-                    onReady: @escaping (_ late: Bool, _ reads: Int) -> Void, shortcut: @escaping () -> Bool = { true }) {
+                    onReady: @escaping (_ late: Bool, _ reads: Int) -> Void, shortcut: @escaping () -> Bool = { true },
+                    onStuckGone: @escaping () -> Void = {}, onStuckLingers: @escaping () -> Void = {},
+                    onGaveUp: @escaping () -> Void = {}) {
             self.claim = claim; self.listed = listed; self.shown = shown; self.flush = flush; self.after = after
             self.now = now; self.stuckAlive = stuckAlive; self.quit = quit; self.onReady = onReady; self.shortcut = shortcut
+            self.onStuckGone = onStuckGone; self.onStuckLingers = onStuckLingers; self.onGaveUp = onGaveUp
         }
 
         /// Right after the stuck copy's answer: from now until `ready` (or `watchFor`), a quit during the stall is looked for.
         public func start() {
             startedAt = now()
             watchQuit()
+            watchStuck(lingersSaid: false)
+        }
+
+        /// The owner quit during the stall: this copy ends.
+        private func stand() {
+            state = .over
+            quitSeen = true
+            quit()
+        }
+        private var quitSeen = false
+
+        /// Until the stuck copy has ended (also after giving up on `ready`: its end lets the covers be judged again).
+        private func watchStuck(lingersSaid: Bool) {
+            guard !quitSeen, !stuckGone else { return }
+            if !stuckAlive() { stuckGone = true; onStuckGone(); return }
+            var said = lingersSaid
+            if !said, now() - startedAt >= Self.stuckLingers { said = true; onStuckLingers() }
+            after(said ? Self.stuckPollSlow : Self.stuckPoll) { [weak self] in self?.watchStuck(lingersSaid: said) }
+        }
+
+        private func giveUp() {
+            guard state != .over else { return }
+            state = .over
+            onGaveUp()
         }
 
         private var watching: Bool { state != .ready && state != .over && now() - startedAt < Self.watchFor }
 
         private func watchQuit() {
-            guard watching else { if state != .ready { state = .over }; return }
-            if claim.quitAsked { state = .over; quit(); return }
+            guard watching else { if state != .ready { giveUp() }; return }
+            if claim.quitAsked { stand(); return }
             after(Self.quitPoll) { [weak self] in self?.watchQuit() }
         }
 
@@ -80,8 +121,8 @@ extension Handover {
         private func confirm(round: Int) {
             after(Self.readyPoll) { [weak self] in
                 guard let self, self.state == .confirming else { return }
-                guard self.watching else { self.state = .over; return }
-                if self.claim.quitAsked { self.state = .over; self.quit(); return }
+                guard self.watching else { self.giveUp(); return }
+                if self.claim.quitAsked { self.stand(); return }
                 self.reads += 1
                 guard self.shown() else {
                     // Not seen in this round: no `ready` (the stuck copy's own wait ends it, covers and all). Another round
@@ -93,7 +134,7 @@ extension Handover {
                 }
                 self.after(Self.readyAfter) { [weak self] in
                     guard let self, self.state == .confirming else { return }
-                    if self.claim.quitAsked { self.state = .over; self.quit(); return }
+                    if self.claim.quitAsked { self.stand(); return }
                     let late = !self.stuckAlive()
                     self.claim.ready()
                     self.state = .ready
