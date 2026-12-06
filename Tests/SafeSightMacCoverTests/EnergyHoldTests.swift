@@ -219,7 +219,8 @@ import Testing
     /// The screen saver asks for the password at once: the session counts as locked while it runs, and the lock screen is
     /// not seen. Every display stays covered whole for as long as the screen saver runs, past `lockScreenWait`. Once it
     /// ends, by its stop or (stop lost) by input seen, the lock screen rule starts from that moment: the canvases stay,
-    /// covered whole, until the lock screen is seen over every display or `lockScreenWait` has passed, then come off.
+    /// covered whole, below the lock screen once it is seen over every display; if it is not seen within
+    /// `lockScreenWait`, they come off.
     @Test(arguments: [false, true])
     func aLockedScreenSaverStaysCoveredUntilItEndsThenTheLockScreenIsClear(_ stopLost: Bool) async throws {
         let (r, capture, _) = try await rig()
@@ -250,11 +251,13 @@ import Testing
             r.os.now += CoverCoordinator.lockScreenWait / 2; r.coordinator.tick()
             #expect(r.presenter.removed == removed, "still waiting for the lock screen")
             r.os.now += CoverCoordinator.lockScreenWait / 2 + 0.1; r.coordinator.tick()
+            #expect(r.presenter.removed > removed, "the canvases are off, so nothing stands over the password field")
         } else {
             r.os.state.lockScreenUp = true
             r.os.now += 0.25; r.coordinator.tick()
+            #expect(r.presenter.removed == removed, "the lock screen is over them: they stay, covered whole, below it")
+            #expect(r.presenter.whole(1) != nil && r.presenter.whole(2) != nil)
         }
-        #expect(r.presenter.removed > removed, "the canvases are off, so nothing stands over the password field")
         #expect(!r.coordinator.waitingForLockScreen)
         #expect(r.coordinator.coverage.holds == [.locked], "the screen saver hold does not come back")
     }

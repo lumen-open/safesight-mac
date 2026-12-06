@@ -590,13 +590,16 @@ public final class CoverCanvas: CoverPresenter {
         for (id, p) in panels where !ids.contains(id) { p.orderOut(nil); panels[id] = nil; drawn[id] = nil }
         let now = ProcessInfo.processInfo.systemUptime
         let theme = CoverTheme.current
+        // With no main display (every display asleep and gone from the lists) there is no height to place by: a canvas
+        // already up keeps its place, so it is where its display comes back.
+        let primaryHeight = Self.primaryHeight
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for plan in plans {
-            let frame = CoverLayout.canvasFrame(display: plan.display.bounds, primaryHeight: Self.primaryHeight)
+            let frame = CoverLayout.canvasFrame(display: plan.display.bounds, primaryHeight: primaryHeight)
             let panel = panels[plan.display.id] ?? CoverPanel.make(frame: frame)
             panels[plan.display.id] = panel
-            if panel.frame != frame { panel.setFrame(frame, display: false) }
+            if primaryHeight > 0, panel.frame != frame { panel.setFrame(frame, display: false) }
             let root = panel.contentView!.layer!
             root.frame = CGRect(origin: .zero, size: frame.size)
             let screen = Self.screen(plan.display.id)
