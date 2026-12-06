@@ -15,6 +15,11 @@ extension Handover {
         /// (the stuck copy has ended by then, whatever happened: `StallExit.hardCap`).
         public static let quitPoll: TimeInterval = 0.1
         public static let watchFor: TimeInterval = 15
+        /// After `ready`, ⌃⌥⌘Q is asked for every `shortcutPoll` seconds until it is this copy's, for `shortcutFor`
+        /// seconds at most (the stuck copy holds it until it ends, a few hundredths of a second after `ready`; the app's
+        /// own retry every 2 s goes on after that).
+        public static let shortcutPoll: TimeInterval = 0.05
+        public static let shortcutFor: TimeInterval = 3
 
         public enum State: Equatable { case waiting, confirming, ready, over }
         public private(set) var state = State.waiting
@@ -30,6 +35,7 @@ extension Handover {
         private let stuckAlive: () -> Bool
         private let quit: () -> Void
         private let onReady: (_ late: Bool, _ reads: Int) -> Void
+        private let shortcut: () -> Bool
         private var startedAt: TimeInterval = 0
         private var lastWhole: [UInt32] = []
 
@@ -37,13 +43,14 @@ extension Handover {
         /// over every listed display. `flush`: pushes what is drawn to the screen. `after`: runs a block later, on the
         /// main thread. `now`: seconds, any steady clock. `stuckAlive`: whether the stuck copy is still running. `quit`:
         /// the owner quit during the stall (it ends this copy). `onReady`: `ready` was written; `late` if the stuck copy
-        /// had already ended (its covers came down before this copy's were up).
+        /// had already ended (its covers came down before this copy's were up). `shortcut`: asks for ⌃⌥⌘Q again and says
+        /// whether it is this copy's now.
         public init(claim: Claim, listed: @escaping () -> [UInt32], shown: @escaping () -> Bool, flush: @escaping () -> Void,
                     after: @escaping (TimeInterval, @escaping () -> Void) -> Void, now: @escaping () -> TimeInterval,
                     stuckAlive: @escaping () -> Bool, quit: @escaping () -> Void,
-                    onReady: @escaping (_ late: Bool, _ reads: Int) -> Void) {
+                    onReady: @escaping (_ late: Bool, _ reads: Int) -> Void, shortcut: @escaping () -> Bool = { true }) {
             self.claim = claim; self.listed = listed; self.shown = shown; self.flush = flush; self.after = after
-            self.now = now; self.stuckAlive = stuckAlive; self.quit = quit; self.onReady = onReady
+            self.now = now; self.stuckAlive = stuckAlive; self.quit = quit; self.onReady = onReady; self.shortcut = shortcut
         }
 
         /// Right after the stuck copy's answer: from now until `ready` (or `watchFor`), a quit during the stall is looked for.
@@ -91,8 +98,14 @@ extension Handover {
                     self.claim.ready()
                     self.state = .ready
                     self.onReady(late, self.reads)
+                    self.askForShortcut(until: self.now() + Self.shortcutFor)
                 }
             }
+        }
+
+        private func askForShortcut(until end: TimeInterval) {
+            guard !shortcut(), now() < end else { return }
+            after(Self.shortcutPoll) { [weak self] in self?.askForShortcut(until: end) }
         }
     }
 }

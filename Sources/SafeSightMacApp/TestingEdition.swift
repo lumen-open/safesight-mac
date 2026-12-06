@@ -42,6 +42,7 @@ final class TestingEditionApp {
     /// This copy's side of a handover from a stuck copy, until it has said its covers are on screen.
     private var newCopy: Handover.NewCopy?
     private var quitKeys: QuitKeyWatch?
+    private var terminateWatch: TerminateWatch?
 
     var shortcutWorks: Bool { emergency?.state.works ?? false }
     /// What macOS said about ⌃⌥⌘Q, read now (it changes when a retry succeeds), with whether another copy of the
@@ -103,6 +104,8 @@ final class TestingEditionApp {
         let session = SessionEnd()
         let ending = RunEnding(claimed: claimed?.times ?? 0, sessionEnding: { session.isEnding() })
         self.ending = ending
+        // A terminate signal stands a stall's handover down before the app ends (it ended at once before, too).
+        terminateWatch = TerminateWatch { ending.terminated() }
         if let c = claimed { takeOver(c) }
         #if SAFESIGHTMAC_LAB
         LabEventLog.shared.log(String(format: "lastrun uptime=%.3f ", ProcessInfo.processInfo.systemUptime) + (lastRun?.reportText ?? "-"))
@@ -191,9 +194,11 @@ final class TestingEditionApp {
                 LabEventLog.shared.log(String(format: "handover ready late=%d reads=%d uptime=%.3f", late ? 1 : 0, reads,
                                               ProcessInfo.processInfo.systemUptime))
                 #endif
-                for delay in [0.1, 0.3, 1.0] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.followLayout() }
-                }
+            },
+            shortcut: { [weak self] in
+                guard let self else { return true }
+                self.followLayout()
+                return self.shortcutWorks
             })
         newCopy = n
         n.start()

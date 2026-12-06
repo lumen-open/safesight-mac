@@ -399,6 +399,17 @@ public final class RunEnding: @unchecked Sendable {
         ending.endNow()
     }
 
+    /// A terminate signal (TerminateWatch), at any time: no new copy from now on, a `quit` line if a stall's end has
+    /// begun (so a new copy that claimed it ends), then the app ends, at once as SIGTERM always ended it. Who sent it is
+    /// not known, so the notes are left as they are: the next launch says how this run ended, as it did before. Ends
+    /// within `StallExit.quitCap` even if the write hangs. Any thread but the main one.
+    public func terminated() {
+        ending.endWithin(StallExit.quitCap)
+        stoodDown.value.store(true, ordering: .sequentiallyConsistent)
+        _ = sender?.standDown()
+        ending.endNow()
+    }
+
     /// The copy that took over found the stuck copy already ended when it said it was ready (its covers came down before
     /// these were up): the next launch's words, and this run's, say it did not keep them up. Main thread.
     public func cameBackLate() {

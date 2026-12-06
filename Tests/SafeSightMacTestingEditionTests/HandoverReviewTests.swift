@@ -310,6 +310,54 @@ final class Later {
         next.processEnded()
     }
 
+    /// A terminate signal during the handover (the stuck copy's main thread still stuck): a `quit` line, so the new copy
+    /// that claimed ends, and the app ends.
+    @Test func aTerminateSignalDuringTheHandoverStandsTheNewCopyDown() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let steps = Steps2()
+        let r = RunEnding(folder: dir, pid: 42, now: Date(timeIntervalSince1970: TimeInterval(t0)), boot: boot,
+                          end: { steps.add("end") }, clock: { 1_795_000_000 }, monotonic: { 5000 }, open: { steps.add("open") },
+                          startThread: { _ in })
+        r.stalled()
+        let c = try #require(Handover.Claim.take(in: dir, running: [42], pid: 43, now: 5001, boot: boot))
+        r.terminated()
+        #expect(steps.list == ["open", "end"])
+        #expect(c.quitAsked)
+        #expect(c.awaitGo(timeout: 1) == .quit)
+        r.processEnded()
+    }
+
+    /// A terminate signal before any stall: the app ends, and a stall after it (as if the end were slow) asks for no new
+    /// copy. Who sent it is not known: the notes are kept, so the next launch says the run ended without being quit.
+    @Test func aTerminateSignalBeforeAStallEndsTheAppWithNoNewCopy() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let steps = Steps2()
+        let r = RunEnding(folder: dir, pid: 42, now: Date(timeIntervalSince1970: TimeInterval(t0)), boot: boot,
+                          end: { steps.add("end") }, clock: { 1_795_000_000 }, monotonic: { 5000 }, open: { steps.add("open") },
+                          startThread: { _ in })
+        r.terminated()
+        r.stalled()
+        #expect(!steps.list.contains("open"))
+        #expect(steps.list.first == "end")
+        #expect(Handover.Claim.take(in: dir, running: [42], pid: 43, now: 5001, boot: boot) == nil)
+        #expect(text(dir, StallNote.runningFileName).hasPrefix("running 42 "))
+        r.processEnded()
+        let next = RunEnding(folder: dir, pid: 44, boot: boot, end: {}, open: {}, startThread: { _ in })
+        #expect(next.lastRun != nil)
+        next.processEnded()
+    }
+
+    /// The watch itself: a SIGTERM to this process runs the action on the watch's queue, and does not end the process.
+    @Test func aTerminateSignalIsSeenOffTheMainThread() {
+        let steps = Steps2()
+        let w = TerminateWatch { steps.add("end") }
+        #expect(raise(SIGTERM) == 0)
+        #expect(steps.ended.wait(timeout: .now() + 2) == .success)
+        withExtendedLifetime(w) {}
+    }
+
     /// The running note's lock is let go only when a new copy is really asked for: at the limit it is kept.
     @Test func theRunningNoteIsLetGoOnlyWhenHandingOver() throws {
         let dir = folder()
@@ -524,6 +572,49 @@ final class Later {
         q.quitAsked()
         q.later.run(until: 1)
         #expect(q.quits == 1 && !q.readyWritten && q.copy.state == .over && q.ready.isEmpty)
+    }
+
+    /// Right after `ready`, ⌃⌥⌘Q is asked for again every 0.05 s until it is this copy's (here the stuck copy lets it go
+    /// 0.08 s after `ready`), then no more; and for 3 s at most if it never is.
+    @Test func theQuitKeyIsAskedForAgainRightAfterReady() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let later = Later()
+        var asked: [TimeInterval] = []
+        var freeAt = TimeInterval.infinity
+        var readyAt: TimeInterval?
+        try Data("handover 42 1000\n".utf8).write(to: dir.appendingPathComponent(Handover.fileName))
+        try Data(RestartLedger.text(boot: boot, times: [1000]).utf8).write(to: dir.appendingPathComponent(Handover.ledgerName))
+        let claim = try #require(Handover.Claim.take(in: dir, running: [42], pid: 43, now: 1001, boot: boot))
+        let copy = Handover.NewCopy(claim: claim, listed: { [1] }, shown: { true }, flush: {},
+                                    after: { d, b in later.after(d, b) }, now: { later.now }, stuckAlive: { true }, quit: {},
+                                    onReady: { _, _ in readyAt = later.now; freeAt = later.now + 0.08 },
+                                    shortcut: { asked.append(later.now); return later.now >= freeAt })
+        copy.start()
+        copy.drawn(whole: [1])
+        later.run(until: 1)
+        let ready = try #require(readyAt)
+        #expect(asked.first.map { abs($0 - ready) < 0.001 } == true, "asked at once: \(asked)")
+        #expect(asked.count == 3, "\(asked)")             // at ready, +0.05, +0.10: free from +0.08
+        #expect((asked.last ?? 0) - ready < 0.11)
+        later.run(until: 30)
+        #expect(asked.count == 3 && later.pending == 0)
+        // Never free: asked for 3 s, then left to the app's own retry every 2 s.
+        let dir2 = folder()
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        let later2 = Later()
+        var tries = 0
+        try Data("handover 42 1000\n".utf8).write(to: dir2.appendingPathComponent(Handover.fileName))
+        try Data(RestartLedger.text(boot: boot, times: [1000]).utf8).write(to: dir2.appendingPathComponent(Handover.ledgerName))
+        let claim2 = try #require(Handover.Claim.take(in: dir2, running: [42], pid: 43, now: 1001, boot: boot))
+        let copy2 = Handover.NewCopy(claim: claim2, listed: { [1] }, shown: { true }, flush: {},
+                                     after: { d, b in later2.after(d, b) }, now: { later2.now }, stuckAlive: { true }, quit: {},
+                                     onReady: { _, _ in }, shortcut: { tries += 1; return false })
+        copy2.start()
+        copy2.drawn(whole: [1])
+        later2.run(until: 30)
+        #expect(tries >= 55 && tries <= 63, "\(tries)")
+        #expect(later2.pending == 0)
     }
 
     /// The stuck copy had already ended when the canvases were seen: `ready` all the same, and it says it was late.
