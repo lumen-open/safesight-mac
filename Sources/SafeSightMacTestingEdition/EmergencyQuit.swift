@@ -110,6 +110,9 @@ public final class EmergencyQuit {
         return register().works
     }
 
+    /// The Q key's code in the layout in use (main thread).
+    public var keyCode: UInt32 { KeyLayout.keyCode(for: shortcut.character) ?? shortcut.fallbackKeyCode }
+
     /// Registers again if the keyboard layout changed since the last registration (the Q key may have moved).
     @discardableResult
     public func followLayout() -> Bool {

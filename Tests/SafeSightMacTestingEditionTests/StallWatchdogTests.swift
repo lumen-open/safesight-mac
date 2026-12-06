@@ -110,6 +110,31 @@ import SafeSightMacCore
         #expect((took ?? 0) >= Int(limit), "not before the limit")
     }
 
+    /// The quit key is watched off the main thread only while it has been silent a second or more with a cover up:
+    /// never while it answers, never with no cover.
+    @Test func silenceIsReportedOnlyAfterASecondWithACoverUp() {
+        final class Seen: @unchecked Sendable {
+            let lock = NSLock(); var all: [Bool] = []
+            func add(_ b: Bool) { lock.withLock { all.append(b) } }
+            var last: Bool? { lock.withLock { all.last } }
+            var any: Bool { lock.withLock { all.contains(true) } }
+            func clear() { lock.withLock { all = [] } }
+        }
+        let r = Rig(), seen = Seen()
+        r.dog.onSilence = { seen.add($0) }
+        r.healthy(seconds: 30)
+        #expect(!seen.any, "an answering main thread is never silent")
+        r.clock.advance(1); r.dog.check()
+        #expect(seen.last == true, "silent past a second")
+        r.main.answer()
+        r.clock.advance(0.5); r.dog.check()
+        #expect(seen.last == false, "it answered")
+        seen.clear()
+        r.dog.setCoverShown(false)
+        _ = r.blocked(checks: 5)
+        #expect(!seen.any, "no cover: never")
+    }
+
     @Test func coversGoneMeansNoQuitEvenWhenStuck() {
         let r = Rig(cover: false)
         _ = r.blocked(checks: 30)
@@ -308,7 +333,7 @@ import SafeSightMacCore
         var made: Int { lock.withLock { threads } }
     }
 
-    // The backstop's thread is made at launch; the end makes none. A note that never finishes being written does not
+    // The backstop's and the cap's threads are made at launch; the end makes none. A note that never finishes being written does not
     // stop the end: the backstop, already waiting, ends the app after the default delay (two seconds; the covers stay up
     // meanwhile).
     @Test func theEndMakesNothingAndANoteThatHangsDoesNotStopIt() {
@@ -318,11 +343,11 @@ import SafeSightMacCore
             steps.madeThread()
             let t = Thread(block: block); t.start()
         })
-        #expect(steps.made == 1, "made at launch")
+        #expect(steps.made == 2, "made at launch")
         // On a thread of its own, as on the watchdog's queue: a shared queue busy with other tests could start it late.
         Thread { ending.end() }.start()
         #expect(steps.ended.wait(timeout: .now() + 5) == .success, "ended although the note hung")
-        #expect(steps.made == 1, "no thread made at the end")
+        #expect(steps.made == 2, "no thread made at the end")
         stuck.signal()
     }
 

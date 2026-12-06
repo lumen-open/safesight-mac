@@ -301,6 +301,26 @@ public final class CoverCoordinator {
         present(urgent: true)
     }
 
+    /// A copy of the Testing edition that took over from a stuck copy: every display stays covered whole, whatever is
+    /// judged, until that copy has ended (`otherCopyGone`), and then until a frame captured by a stream started after
+    /// that moment is judged.
+    public var waitingForOtherCopy: Bool { coverage.waitingForOtherCopy }
+    public func waitForOtherCopy() {
+        coverage.waitForOtherCopy()
+        present(urgent: true)
+    }
+
+    /// The stuck copy has ended: capture starts again (now, or once a hold is over), and only its frames can lower a
+    /// cover. Returns the lowest generation they will have.
+    @discardableResult
+    public func otherCopyGone() -> Int {
+        guard coverage.waitingForOtherCopy else { return coverage.generations.current + 1 }
+        let from = coverage.otherCopyGone()
+        restartNow()
+        present(urgent: true)
+        return from
+    }
+
     /// Restarts capture now (the detector has just become ready), or as soon as a change in progress is done.
     public func restartNow() {
         guard running else { return }

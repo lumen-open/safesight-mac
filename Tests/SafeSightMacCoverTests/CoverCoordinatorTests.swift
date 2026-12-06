@@ -323,6 +323,57 @@ import Testing
         #expect(r.presenter.applied.count == drawn)
     }
 
+    /// A copy that took over from a stuck copy: with the other copy "alive", clean frames from any number of fresh
+    /// streams lower nothing; once it is gone, capture restarts at once, a frame from a stream started before lowers
+    /// nothing, and a frame from the new stream lowers its display's cover.
+    @Test func whileTheOtherCopyRunsEveryDisplayStaysWholeAndOnlyAFrameFromAfterItLowersACover() {
+        let r = Rig(list([a, b]))
+        r.coordinator.waitForOtherCopy()
+        r.coordinator.start()
+        var alive = true, rounds = 0
+        while alive {
+            r.coordinator.restartNow()
+            for d in [a, b] { r.coordinator.deliver(.clear(d), generation: r.os.lastRestart) }
+            #expect(r.presenter.last.allSatisfy { $0.wholeDisplay != nil }, "round \(rounds)")
+            r.os.now += 1; r.coordinator.tick()
+            rounds += 1
+            alive = rounds < 100
+        }
+        r.coordinator.restart()                             // Try again keeps the wait
+        r.coordinator.restartNow()
+        r.coordinator.deliver(.clear(a), generation: r.os.lastRestart)
+        #expect(r.presenter.whole(1) != nil && r.coordinator.waitingForOtherCopy)
+        let before = r.os.lastRestart, restarts = r.os.restarts, drawn = r.presenter.applied.count
+        let from = r.coordinator.otherCopyGone()
+        #expect(!r.coordinator.waitingForOtherCopy)
+        #expect(r.os.restarts == restarts + 1 && r.os.lastRestart >= from && from > before, "capture restarted at once")
+        #expect(r.presenter.applied.count > drawn && r.presenter.last.allSatisfy { $0.wholeDisplay == .notYetJudged })
+        r.coordinator.deliver(.clear(a), generation: before)
+        #expect(r.presenter.whole(1) != nil, "captured before it was gone")
+        r.coordinator.deliver(.clear(a), generation: r.os.lastRestart)
+        #expect(r.presenter.whole(1) == nil && r.presenter.whole(2) != nil)
+        // Called again (the app is told once, but say it were twice): nothing restarts, nothing goes back up.
+        r.coordinator.otherCopyGone()
+        #expect(r.os.restarts == restarts + 1 && r.presenter.whole(1) == nil)
+    }
+
+    /// The stuck copy ends during a hold (the displays changing): capture restarts once the hold is over, and its
+    /// frames still count.
+    @Test func theOtherCopyEndingDuringAHoldRestartsCaptureAfterIt() {
+        let r = Rig(list([a]))
+        r.coordinator.waitForOtherCopy()
+        r.coordinator.start()
+        r.coordinator.willChange()
+        let restarts = r.os.restarts
+        let from = r.coordinator.otherCopyGone()
+        #expect(r.os.restarts == restarts, "not during the change")
+        r.coordinator.didChange()
+        r.settle()
+        #expect(r.os.restarts > restarts && r.os.lastRestart >= from)
+        r.coordinator.deliver(.clear(a), generation: r.os.lastRestart)
+        #expect(r.presenter.whole(1) == nil)
+    }
+
     @Test func aFailedDetectorCoversADisplayAttachedLater() {
         let (r, _) = judgedRig([a])
         r.coordinator.detectorFailed()

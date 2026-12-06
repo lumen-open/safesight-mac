@@ -30,6 +30,13 @@ public enum SingleCopy {
         return !otherTestingCopies(ownID: Bundle.main.bundleIdentifier, ownPID: ProcessInfo.processInfo.processIdentifier, running: running).isEmpty
     }
 
+    /// The other running copies of this app (the same bundle identifier), by pid.
+    public static func otherCopies() -> [pid_t] {
+        guard let id = Bundle.main.bundleIdentifier else { return [] }
+        let own = ProcessInfo.processInfo.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).map(\.processIdentifier).filter { $0 != own }
+    }
+
     /// The same question, asked of the running apps.
     public static func anotherCopyRunning() -> Bool {
         let id = Bundle.main.bundleIdentifier

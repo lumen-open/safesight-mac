@@ -64,6 +64,8 @@ RULES = [
               r"rename\s*\(|symlink\s*\(|link\s*\(|f?truncate\s*\("),
     ("make-move", r"moveItem\b|copyItem\b|replaceItem\w*|linkItem\b|createSymbolicLink\b|createDirectory\b"),
     ("delete", r"removeItem\b|trashItem\b|unlink\s*\(|rmdir\s*\(|removefile\b"),
+    # Reading the keyboard's state (which keys are down now).
+    ("keys", r"keyState\b|CGEventSourceKeyState\b|flagsState\b|CGEventSourceFlagsState\b"),
     # Names of windows and apps: the Testing report, and everything else, carries none.
     ("names", r"kCGWindowName\b|kCGWindowOwnerName\b|localizedName\b|frontmostApplication\b|menuBarOwningApplication\b"),
 ]
@@ -92,6 +94,31 @@ ALLOWED_IN = {
     "Sources/SafeSightMacTestingEdition/Removal.swift": {"delete"},
     # The stall note: the time the watchdog ended the app, in the app's own folder, read and removed at the next launch.
     "Sources/SafeSightMacTestingEdition/StallNote.swift": {"write", "make-move", "delete"},
+}
+# Exact source lines allowed in one file each, for the rules named, once each in that file (a second line with the same
+# text is reported): the handover after a stall (Handover.swift) asks Launch Services for a new copy of the app's own
+# bundle, and writes its two small files in the app's own folder; the quit key's watch (QuitKeyWatch.swift) reads
+# whether ⌃⌥⌘Q is down. Anything else of their kind in those files, or anywhere else, is still reported.
+ALLOWED_FILE_LINES = {
+    "Sources/SafeSightMacTestingEdition/Handover.swift": {
+        "NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c, completionHandler: nil)": {"other-apps"},
+        "_ = bytes.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }": {"write"},
+        "let fd = Darwin.open(url(fileName, in: folder).path, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)": {"write"},
+        "let fd = Darwin.open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)": {"write"},
+        "let n = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress!, $0.count, 0) }": {"write"},
+        "guard n == bytes.count, closed, rename(temp, path) == 0 else { _ = unlink(temp); return nil }": {"write", "delete"},
+        "let out = Darwin.open(path, O_WRONLY | O_APPEND | O_CLOEXEC)": {"write"},
+        "return write(fd, line, n) == n": {"write"},
+        "_ = ftruncate(fd, 0)": {"write"},
+        "_ = write(fd, line, prefix + n)": {"write"},
+        "_ = write(fd, handoverLine, handoverPrefix + n)": {"write"},
+        "_ = withUnsafeBytes(of: &q) { write(fd, $0.baseAddress!, 5) }": {"write"},
+        "_ = write(fd, goLine, 20)": {"write"},
+    },
+    "Sources/SafeSightMacTestingEdition/QuitKeyWatch.swift": {
+        "let f = CGEventSource.flagsState(.combinedSessionState)": {"keys"},
+        "return f.contains([.maskControl, .maskAlternate, .maskCommand]) && CGEventSource.keyState(.combinedSessionState, key: key)": {"keys"},
+    },
 }
 
 COMPILED = [(name, re.compile(QUALIFIED + r"(?:" + rx + r")")) for name, rx in RULES] + \
@@ -231,6 +258,8 @@ def scan_text(path, text):
     lines = code.split("\n")
     compiled = "\n".join(l if keep else "" for l, keep in zip(lines, active_lines(plain)))
     allowed = next((rules for suffix, rules in ALLOWED_IN.items() if path.replace(os.sep, "/").endswith(suffix)), set())
+    file_lines = next((c for suffix, c in ALLOWED_FILE_LINES.items() if path.replace(os.sep, "/").endswith(suffix)), {})
+    first_line = {}
 
     def line_of(pos):
         return compiled.count("\n", 0, pos) + 1
@@ -243,7 +272,11 @@ def scan_text(path, text):
             k = line_of(m.start())
             if lines[k - 1].strip() in ALLOWED_LINES:
                 continue
-            found.append((path, k, name, " ".join(m.group(0).split())))
+            what = " ".join(m.group(0).split())
+            text = lines[k - 1].strip()
+            if name in file_lines.get(text, set()) and first_line.setdefault(text, k) == k:
+                continue
+            found.append((path, k, name, what))
     for m in IMP.finditer(compiled):
         found.append((path, line_of(m.start()), "import", m.group(0).strip()))
     for m in WORD.finditer(compiled):
@@ -308,6 +341,34 @@ PROBES = [
     ("Window titles and app names", "Probe.swift",
      "let t = info[kCGWindowName as String]\nlet o = info[kCGWindowOwnerName as String]\nlet n = NSWorkspace.shared.frontmostApplication?.localizedName\n",
      {("names", "kCGWindowName"), ("names", "kCGWindowOwnerName"), ("names", "frontmostApplication"), ("names", "localizedName")}),
+    ("The one Launch Services call, in the handover file", "Sources/SafeSightMacTestingEdition/Handover.swift",
+     "NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c, completionHandler: nil)\n", set()),
+    ("A second one there, and anything else of its kind", "Sources/SafeSightMacTestingEdition/Handover.swift",
+     "NSWorkspace.shared.openApplication(at: u, configuration: c)\nNSWorkspace.shared.openApplication(at: v, configuration: c)\n"
+     "LSOpenFromURLSpec(&s, nil)\nNSWorkspace.shared.launchApplication(x)\nlet p = Process()\n",
+     {("other-apps", "openApplication"), ("other-apps", "LSOpenFromURLSpec"), ("other-apps", "launchApplication"), ("spawn", "Process(")}),
+    ("openApplication anywhere else", "Sources/SafeSightMacTestingEdition/StallNote.swift",
+     "NSWorkspace.shared.openApplication(at: u, configuration: c)\n", {("other-apps", "openApplication")}),
+    ("The allowed line itself, a second time", "Sources/SafeSightMacTestingEdition/Handover.swift",
+     "NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c, completionHandler: nil)\n"
+     "let x = 1\nNSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c, completionHandler: nil)\n",
+     {("other-apps", "openApplication")}),
+    ("The allowed line elsewhere", "Sources/SafeSightMacTestingEdition/Removal.swift",
+     "NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c, completionHandler: nil)\n",
+     {("other-apps", "openApplication")}),
+    ("The handover's writes, and any other write there", "Sources/SafeSightMacTestingEdition/Handover.swift",
+     "_ = write(fd, goLine, 20)\nlet out = Darwin.open(path, O_WRONLY | O_APPEND | O_CLOEXEC)\n"
+     "_ = write(fd, other, 9)\ntry d.write(to: u)\nlet g = Darwin.open(p, O_WRONLY | O_CREAT)\n",
+     {("write", "write("), ("write", "O_WRONLY"), ("write", "O_CREAT")}),
+    ("The quit key's two lines", "Sources/SafeSightMacTestingEdition/QuitKeyWatch.swift",
+     "let f = CGEventSource.flagsState(.combinedSessionState)\n"
+     "return f.contains([.maskControl, .maskAlternate, .maskCommand]) && CGEventSource.keyState(.combinedSessionState, key: key)\n",
+     set()),
+    ("Key state anywhere else", "Sources/SafeSightMacTestingEdition/StallNote.swift",
+     "let k = CGEventSource.keyState(.combinedSessionState, key: 12)\nlet f = CGEventSourceFlagsState(s)\n",
+     {("keys", "keyState"), ("keys", "CGEventSourceFlagsState")}),
+    ("Another key-state line in the quit key's file", "Sources/SafeSightMacTestingEdition/QuitKeyWatch.swift",
+     "let down = CGEventSource.keyState(.hidSystemState, key: 0)\n", {("keys", "keyState")}),
     ("Paths and launchd words in strings", "Probe.swift",
      'let a = "/usr/local/bin/x"\nlet b = "\\(home)/Library/LaunchAgents/x.plist"\n',
      {("system path", "/usr/local/bin/x"), ("word", "LaunchAgents")}),
