@@ -309,9 +309,10 @@ import SafeSightMacCore
     }
 
     // The backstop's thread is made at launch; the end makes none. A note that never finishes being written does not
-    // stop the end: the backstop, already waiting, ends the app after the default delay (half a second at most).
+    // stop the end: the backstop, already waiting, finishes it after the default delay (two seconds; the covers stay up
+    // meanwhile).
     @Test func theEndMakesNothingAndANoteThatHangsDoesNotStopIt() {
-        #expect(StallExit.backstop <= 0.5)
+        #expect(StallExit.backstop == 2)
         let steps = Steps(), stuck = DispatchSemaphore(value: 0)
         let ending = StallExit(leave: { stuck.wait() }, exit: { steps.add("end") }, startThread: { block in
             steps.madeThread()

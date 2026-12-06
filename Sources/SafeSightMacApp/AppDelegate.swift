@@ -119,7 +119,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Thread.isMainThread { MainActor.assumeIsolated { run(self) } } else { DispatchQueue.main.async { run(self) } }
     }
 
+    /// Quit from the menu or the repair card. The Testing edition stands down its start again first, before anything
+    /// that could be stuck: a run its owner quit never comes back by itself.
+    private func quitApp() {
+        #if SAFESIGHTMAC_TESTING
+        testing.quitting()
+        #endif
+        NSApp.terminate(nil)
+    }
+
     func applicationWillTerminate(_ note: Notification) {
+        #if SAFESIGHTMAC_TESTING
+        // Also when macOS quits it (log out, restart): a quit, not a stall.
+        testing.quitting()
+        #endif
         DistributedNotificationCenter.default().removeObserver(self)
         reconfiguration?.stop()
         watcher.stop()
@@ -151,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watcher.repairActions = RepairCard.Actions(
             tryAgain: { [weak self] in self?.tryAgain() },
             pause: allowed ? { [weak self] in self?.pauseFromCard() } : nil,
-            quit: { NSApp.terminate(nil) })
+            quit: { [weak self] in self?.quitApp() })
     }
 
     private func startIfAllowed() {
@@ -315,11 +328,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if SAFESIGHTMAC_TESTING
         menu.addItem(item(AppText.testingReportMenu) { [weak self] in self?.testing.showReport() })
         menu.addItem(item(AppText.testingRemove) { [weak self] in self?.removeEverything() })
-        let quit = item(AppText.testingQuit) { NSApp.terminate(nil) }
+        let quit = item(AppText.testingQuit) { [weak self] in self?.quitApp() }
         testing.showShortcut(on: quit)
         menu.addItem(quit)
         #else
-        menu.addItem(item(AppText.quit) { NSApp.terminate(nil) })
+        menu.addItem(item(AppText.quit) { [weak self] in self?.quitApp() })
         #endif
     }
 

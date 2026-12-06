@@ -158,8 +158,8 @@ public struct TestingFacts: Sendable {
     /// Read when the report is made, not when the facts were first read: it can change (a retry that succeeds).
     public var shortcut: ShortcutStatus
     public var shortcutRegistered: Bool { shortcut.works }
-    /// When the last run ended itself because its main thread stopped answering (`StallNote`), if it did.
-    public var endedItselfAt: Date?
+    /// How the last run ended, when its owner did not quit it (`LastRun`), if so.
+    public var lastRun: LastRun?
     public init(macModel: String, macOS: String, edition: String, version: String, executableSHA: String, modelsStamp: String,
                 displays: [Display], shortcut: ShortcutStatus) {
         self.macModel = macModel; self.macOS = macOS; self.edition = edition; self.version = version
@@ -214,7 +214,7 @@ public enum TestingReport {
         lines.append("Displays: \(f.displays.count)" + (shown.isEmpty ? "" : " (" + shown.joined(separator: "; ") + ")"))
         lines.append("Build: \(f.edition) \(f.version), app \(String(f.executableSHA.prefix(12))), models \(String(f.modelsStamp.prefix(12)))")
         lines.append("⌃⌥⌘Q: " + f.shortcut.reportText)
-        if let at = f.endedItselfAt { lines.append("Last run: ended itself at \(ISO8601DateFormatter().string(from: at)) after it stopped responding") }
+        if let last = f.lastRun { lines.append("Last run: " + last.reportText) }
         lines.append("")
         let minutes = running / 60
         lines.append(String(format: "Covering for %.1f min; frames judged %d (%.1f a second)", minutes, s.judged,

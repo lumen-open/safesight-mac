@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-// The one file the Testing edition writes itself: when its stall watchdog ends it, the time, in its own folder, so the
-// next launch can say that the last run ended itself and its covers came down. Nothing from the screen. Read once at the
-// next launch and removed; "Remove SafeSight Mac Testing" clears the folder (Removal). tools/testing_edition_scan.py
-// allows writing, making the folder and removing only in this file.
+// The two small files the Testing edition writes itself, in its own folder, so the next launch can say how the last run
+// ended. Nothing from the screen. "Remove SafeSight Mac Testing" clears the folder (Removal).
+// tools/testing_edition_scan.py allows writing, making the folder and removing only in this file.
 //
-// The end must be certain: the file is opened at launch, and at the end only the seconds since 1970 are written into it
-// with one `pwrite`, nothing from Foundation, no allocation and no lock (`Pen.leave`). `StallExit` starts a backstop
-// thread at launch that, once woken at the end, ends the app on its own even if that write never returns.
+// - The stall note (`ended-itself.txt`): when the stall watchdog ends the app, the time. Read once at the next launch
+//   and removed.
+// - The running note (`running.txt`): "running <pid> <seconds since 1970>", written at launch (with the times of any
+//   starts again after a stall, so the reason is on disk before anything goes wrong), and emptied when the owner quits
+//   (the menu, ⌃⌥⌘Q, Remove). A launch that finds it still holding a line knows the last run ended some other way.
+//
+// Both are read at launch before either is written again (`atLaunch`), so nothing the last run left is lost unread.
+//
+// The end must be certain: the files are opened at launch, and at the end only the seconds since 1970 are written into
+// the stall note with one `pwrite`, nothing from Foundation, no allocation and no lock (`Pen.leave`); emptying the
+// running note is one `ftruncate` (`Running.Mark.clear`). `StallExit` starts a backstop thread at launch that, once
+// woken at the end, finishes the end on its own even if that write never returns.
 import Darwin
 import Foundation
+import Synchronization
 import SafeSightMacCore
 
 public enum StallNote {
     public static let fileName = TestingIdentifiers.stallNoteFile
+    public static let runningFileName = TestingIdentifiers.runningFile
 
     /// The app's own folder: Application Support/<product name> (inside the container when sandboxed).
     public static func folder() -> URL {
@@ -28,9 +38,12 @@ public enum StallNote {
         try? FileManager.default.removeItem(at: url)
         let text = String(decoding: data.prefix(32), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         // Only a plausible time: after 2020, and not more than a day ahead. A write cut off part-way leaves too few digits.
-        guard let seconds = Int(text), seconds > 1_600_000_000, TimeInterval(seconds) <= now.timeIntervalSince1970 + 86_400
-        else { return nil }
+        guard let seconds = Int(text), plausible(seconds, now: now) else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(seconds))
+    }
+
+    static func plausible(_ seconds: Int, now: Date) -> Bool {
+        seconds > 1_600_000_000 && TimeInterval(seconds) <= now.timeIntervalSince1970 + 86_400
     }
 
     /// At launch, after `take`: the file opened (empty) for the end. Nil if it cannot be opened; the app then ends
@@ -57,19 +70,140 @@ public enum StallNote {
             }
         }
     }
+
+    /// The running note's line.
+    public struct Running: Equatable, Sendable {
+        public var pid: Int32
+        /// When the run started, in seconds since 1970.
+        public var since: Int
+        /// The times this run was started again after a stall (`Comeback`), the latest first; empty for a launch by
+        /// its owner.
+        public var startedAgain: [Int]
+        public init(pid: Int32, since: Int, startedAgain: [Int] = []) {
+            self.pid = pid; self.since = since; self.startedAgain = startedAgain
+        }
+
+        /// "running <pid> <since>", then " after-stall <t>..." when it was started again.
+        public var line: String {
+            "running \(pid) \(since)" + (startedAgain.isEmpty ? "" : " after-stall " + startedAgain.map(String.init).joined(separator: " ")) + "\n"
+        }
+
+        /// The line read back. Nil for an empty file or anything else.
+        public static func parse(_ text: String, now: Date = Date()) -> Running? {
+            let w = text.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard w.count >= 3, w[0] == "running", let pid = Int32(w[1]), pid > 0, let since = Int(w[2]),
+                  StallNote.plausible(since, now: now) else { return nil }
+            var again: [Int] = []
+            if w.count > 4, w[3] == "after-stall" {
+                for t in w[4...] { guard let v = Int(t), StallNote.plausible(v, now: now) else { break }; again.append(v) }
+            }
+            return Running(pid: pid, since: since, startedAgain: again)
+        }
+
+        /// The open running note. `clear` empties it with one `ftruncate`: no allocation, no lock.
+        public struct Mark: Sendable {
+            let fd: Int32
+            public func clear() { _ = ftruncate(fd, 0) }
+        }
+    }
+
+    /// At launch: what the last run left in the running note (read, not removed: `markRunning` writes over it).
+    public static func takeRunning(in folder: URL = folder(), now: Date = Date()) -> Running? {
+        guard let data = FileManager.default.contents(atPath: folder.appendingPathComponent(runningFileName).path) else { return nil }
+        return Running.parse(String(decoding: data.prefix(512), as: UTF8.self), now: now)
+    }
+
+    /// At launch, after `takeRunning`: this run's line written, and the file kept open to empty it at a quit.
+    public static func markRunning(_ r: Running, in folder: URL = folder()) -> Running.Mark? {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fd = Darwin.open(folder.appendingPathComponent(runningFileName).path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        let bytes = Array(r.line.utf8)
+        _ = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress!, $0.count, 0) }
+        return Running.Mark(fd: fd)
+    }
+
+    /// Everything at launch, in the one safe order: the last run's notes read first, then this run's opened (the stall
+    /// note emptied, the running note written). `startedAgain`: the times this run was started again with.
+    public static func atLaunch(startedAgain: [Int], pid: Int32 = getpid(), in folder: URL = folder(), now: Date = Date())
+        -> (last: LastRun?, pen: Pen?, mark: Running.Mark?) {
+        let note = take(in: folder, now: now)
+        let running = takeRunning(in: folder, now: now)
+        let last = LastRun.from(startedAgain: startedAgain, note: note, running: running)
+        let pen = open(in: folder)
+        let mark = markRunning(Running(pid: pid, since: Int(now.timeIntervalSince1970), startedAgain: startedAgain), in: folder)
+        return (last, pen, mark)
+    }
+}
+
+/// How the last run ended, when it was not quit by its owner: said once in the lab log, and in the menu and the
+/// report for the whole of this run.
+public enum LastRun: Equatable, Sendable {
+    /// It stopped responding at this time and started again by itself: this run. `times`: the starts again in the
+    /// window, this one included.
+    case startedAgain(at: Date, times: Int)
+    /// It stopped responding and ended itself at this time, and did not start again.
+    case endedItself(at: Date)
+    /// It stopped responding at this time after starting again `times` times in the window, so it stayed ended.
+    case stayedClosed(at: Date, times: Int)
+    /// It ended without being quit, and without the stall note: it had been running since this time.
+    case closedUnexpectedly(since: Date)
+
+    /// `startedAgain`: from this run's arguments. `note`: the stall note's time. `running`: the running note's line.
+    public static func from(startedAgain: [Int], note: Date?, running: StallNote.Running?) -> LastRun? {
+        if let latest = startedAgain.first {
+            return .startedAgain(at: Date(timeIntervalSince1970: TimeInterval(latest)), times: startedAgain.count)
+        }
+        if let note {
+            let t = Int(note.timeIntervalSince1970)
+            let before = ComebackRule.recent(running?.startedAgain ?? [], now: t)
+            return before.count >= ComebackRule.limit ? .stayedClosed(at: note, times: before.count) : .endedItself(at: note)
+        }
+        if let running { return .closedUnexpectedly(since: Date(timeIntervalSince1970: TimeInterval(running.since))) }
+        return nil
+    }
+
+    /// The menu's line, with times as `format` writes them.
+    public func menuText(_ format: (Date) -> String) -> String {
+        switch self {
+        case let .startedAgain(at, _): return AppText.testingStartedAgain(at: format(at))
+        case let .endedItself(at): return AppText.testingEndedItself(at: format(at))
+        case let .stayedClosed(at, times): return AppText.testingStayedClosed(at: format(at), times: times, minutes: ComebackRule.window / 60)
+        case let .closedUnexpectedly(since): return AppText.testingClosedUnexpectedly(since: format(since))
+        }
+    }
+
+    /// The report's line (and the lab log's).
+    public var reportText: String {
+        let iso = ISO8601DateFormatter()
+        let minutes = ComebackRule.window / 60
+        switch self {
+        case let .startedAgain(at, times):
+            return "stopped responding at \(iso.string(from: at)) and started again by itself (\(times) in \(minutes) minutes)"
+        case let .endedItself(at): return "ended itself at \(iso.string(from: at)) after it stopped responding"
+        case let .stayedClosed(at, times):
+            return "stopped responding at \(iso.string(from: at)) and stayed closed after starting again \(times) times in \(minutes) minutes"
+        case let .closedUnexpectedly(since): return "closed without being quit (running since \(iso.string(from: since)))"
+        }
+    }
 }
 
 /// How the watchdog ends the app. Made at launch: the backstop's thread is started then and waits. At the end, `end`
-/// only wakes it (a semaphore signal: nothing is made, nothing allocated), leaves the note with one `pwrite`, and ends
-/// the app. If leaving the note hangs (a stalled disk), the backstop ends the app `after` seconds later. Nothing on the
-/// end path waits for a lock the stuck main thread could hold.
+/// only wakes it (a semaphore signal: nothing is made, nothing allocated), leaves the note with one `pwrite`, and
+/// finishes: the app starts again in place (Comeback) or ends. If leaving the note hangs (a stalled disk), the backstop
+/// finishes `after` seconds later. Whichever comes first finishes, once. Nothing on the end path waits for a lock the
+/// stuck main thread could hold. Until it finishes, the covers stay on screen as they were.
 public final class StallExit: @unchecked Sendable {
-    public static let backstop: TimeInterval = 0.5
+    /// Long enough for a note to reach a slow disk, short enough that a stuck write does not hold the end up for long.
+    /// The covers stay up meanwhile.
+    public static let backstop: TimeInterval = 2
     private let gate = DispatchSemaphore(value: 0)
     private let leave: @Sendable () -> Void
     private let exit: @Sendable () -> Void
+    private let finished = Atomic<Bool>(false)
 
-    /// `startThread` starts a thread running its block (a stand-in in tests); it is used here, at launch, only.
+    /// `exit` starts the app again or ends it; it runs once. `startThread` starts a thread running its block (a
+    /// stand-in in tests); it is used here, at launch, only.
     public init(leave: @escaping @Sendable () -> Void, exit: @escaping @Sendable () -> Void, after: TimeInterval = backstop,
                 startThread: (@escaping @Sendable () -> Void) -> Void = { block in
                     let t = Thread(block: block)
@@ -80,17 +214,22 @@ public final class StallExit: @unchecked Sendable {
         self.exit = exit
         let gate = gate
         let micros = useconds_t(max(0, after) * 1_000_000)
-        startThread {
+        startThread { [self] in
             gate.wait()
             usleep(micros)
-            exit()
+            finish()
         }
     }
 
-    /// The end: wake the backstop, leave the note, end the app.
+    /// The end: wake the backstop, leave the note, finish.
     public func end() {
         gate.signal()
         leave()
+        finish()
+    }
+
+    private func finish() {
+        guard !finished.exchange(true, ordering: .sequentiallyConsistent) else { return }
         exit()
     }
 }

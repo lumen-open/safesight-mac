@@ -6,8 +6,10 @@
 //   line says to quit from the menu bar icon instead, the menu says whether another copy of the edition holds it,
 //   and the app asks for it again every two seconds until it has it.
 // - It checks and covers only inside the App Sandbox (Sandbox).
-// - If its main thread stops answering while a cover is up, it quits (StallWatchdog), and leaves the time in a note the
-//   next launch shows in the menu and the report (StallNote).
+// - If its main thread stops answering while a cover is up, it starts again by itself in place (StallWatchdog,
+//   Comeback), at most three times in ten minutes; then it stays ended. How the last run ended, when it was not quit
+//   (it started again, ended itself, or closed some other way), is shown in the menu and the report (StallNote).
+// - Quit, ⌃⌥⌘Q and Remove end it for good: it never starts again by itself after one of them.
 // - Its line is on the menu bar item, the menu, the repair card, whole-window and whole-display covers, any cover
 //   that hides half a display, and the "How it works" window.
 // - "Remove SafeSight Mac Testing" clears its own settings and data (Removal) and says what macOS keeps.
@@ -31,8 +33,11 @@ final class TestingEditionApp {
     private let startedAt = ProcessInfo.processInfo.systemUptime
     private let cpuAtStart = TestingFacts.cpuSeconds()
     private var report: TestingReportWindow?
-    /// When the last run ended itself (its stall watchdog), read once at launch from the note it left.
-    private var endedItselfAt: Date?
+    /// How this run ends and how the last one did (RunEnding): made at launch, told when the owner quits.
+    private var ending: RunEnding?
+    /// How the last run ended, when its owner did not quit it: read once at launch from the notes it left (StallNote)
+    /// and this run's arguments (Comeback).
+    private var lastRun: LastRun? { ending?.lastRun }
 
     var shortcutWorks: Bool { emergency?.state.works ?? false }
     /// What macOS said about ⌃⌥⌘Q, read now (it changes when a retry succeeds), with whether another copy of the
@@ -71,14 +76,20 @@ final class TestingEditionApp {
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.followLayout() } }
         RunLoop.main.add(t, forMode: .common)
         layoutTimer = t
-        // The last run's note, if its watchdog ended it: said in the menu and the report, then gone.
-        endedItselfAt = StallNote.take()
-        // Opened now, so the end needs only one plain write (StallNote.Pen).
-        let pen = StallNote.open()
-        // Made now, with its backstop thread already waiting: the end only wakes it, leaves the time for the next launch
-        // and ends the app, even if the note hangs. Covers go with the app.
-        let ending = StallExit(leave: { pen?.leave() }, exit: { _exit(0) })
-        let dog = StallWatchdog { ending.end() }
+        // How the last run ended, read before anything is written again: said in the menu and the report for this run.
+        // Then this run's notes: the stall note opened, so the end needs only one plain write, and the running note
+        // written, with the times of any starts again, so the reason is on disk before anything goes wrong. And
+        // everything the end needs, made now: the backstop thread already waiting, the arguments for starting again
+        // already written. The end only wakes the backstop, leaves the time for the next launch and starts the app again
+        // in place (or, past the limit or once its owner chose to quit, ends it), even if the note hangs. The old covers
+        // go with the old program; the new one covers every display whole as it starts.
+        let ending = RunEnding(arguments: CommandLine.arguments, executable: Bundle.main.executablePath)
+        self.ending = ending
+        #if SAFESIGHTMAC_LAB
+        LabEventLog.shared.log(String(format: "lastrun uptime=%.3f ", ProcessInfo.processInfo.systemUptime) + (lastRun?.reportText ?? "-"))
+        labStallOnRequest()
+        #endif
+        let dog = StallWatchdog { ending.stalled() }
         dog.start()
         stallWatchdog = dog
         watcher.onCoversShown = { [weak dog] shown in dog?.setCoverShown(shown) }
@@ -102,7 +113,7 @@ final class TestingEditionApp {
         var f = factsOnce ?? TestingReportWindow.facts(shortcut: shortcutStatus)
         factsOnce = f
         f.shortcut = shortcutStatus
-        f.endedItselfAt = endedItselfAt
+        f.lastRun = lastRun
         return f
     }
 
@@ -128,9 +139,30 @@ final class TestingEditionApp {
     /// ⌃⌥⌘Q: covers off, and the app ends at once. It does not wait for anything that could be stuck; macOS removes
     /// every window of an ended app, covers included.
     func quitNow() {
+        quitting()
         watcher?.hideEverything()
         _exit(0)
     }
+
+    /// The owner is quitting (the menu, the repair card, ⌃⌥⌘Q, Remove, or macOS at log out): from now on the app never
+    /// starts again by itself, and the running note is emptied, so the next launch says nothing about this run. First
+    /// thing on every way to quit, before anything that could be stuck.
+    func quitting() { ending?.quitting() }
+
+    #if SAFESIGHTMAC_LAB
+    /// LAB ONLY (never in a release or Testing build): holds the main thread for 30 s when the lab's test script asks
+    /// (a distributed notification), so a live run can time how the app starts again after a stall. Logged first.
+    private var labStallObserver: NSObjectProtocol?
+    private static let labStallRequest = "safesightmac.lab.stall-main-thread"
+    private func labStallOnRequest() {
+        labStallObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(Self.labStallRequest), object: nil, queue: .main) { _ in
+            LabEventLog.shared.log(String(format: "lab stall main thread 30 s uptime=%.3f", ProcessInfo.processInfo.systemUptime))
+            Thread.sleep(forTimeInterval: 30)
+            LabEventLog.shared.log("lab stall over")
+        }
+    }
+    #endif
 
     /// The menu bar item: the icon, the word "Testing", and the edition's line as its tooltip and spoken label.
     func label(_ button: NSStatusBarButton, status: String) {
@@ -151,8 +183,8 @@ final class TestingEditionApp {
             if !shortcutWorks {
                 items.append(d.note(shortcutStatus == .takenByAnotherCopy ? AppText.testingShortcutOtherCopy : AppText.testingShortcutTaken))
             }
-            if let at = endedItselfAt {
-                items.append(d.note(AppText.testingEndedItself(at: DateFormatter.localizedString(from: at, dateStyle: .medium, timeStyle: .short))))
+            if let last = lastRun {
+                items.append(d.note(last.menuText { DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) }))
             }
         }
         return items
@@ -203,6 +235,7 @@ final class TestingEditionApp {
     /// "Remove SafeSight Mac Testing". Stops covering, waits briefly for judging to finish, removes the app's own
     /// settings and data, says what macOS keeps and how to remove it, and quits.
     func removeEverything(watcher: WatcherController) {
+        quitting()
         watcher.stop()
         _ = watcher.waitForJudging(timeout: 3)
         stallWatchdog?.stop()

@@ -93,6 +93,12 @@ ALLOWED_IN = {
     # The stall note: the time the watchdog ended the app, in the app's own folder, read and removed at the next launch.
     "Sources/SafeSightMacTestingEdition/StallNote.swift": {"write", "make-move", "delete"},
 }
+# Single calls allowed in one file each, at most once there, matched exactly (no module in front): starting the app's
+# own executable again in place after the stall watchdog ends it (Comeback.swift). Anything else of its kind there, or a
+# second call, is still reported.
+ALLOWED_CALLS = {
+    "Sources/SafeSightMacTestingEdition/Comeback.swift": {("spawn", "execv("): 1},
+}
 
 COMPILED = [(name, re.compile(QUALIFIED + r"(?:" + rx + r")")) for name, rx in RULES] + \
            [(name, re.compile(rx)) for name, rx in MEMBER_RULES]
@@ -231,6 +237,7 @@ def scan_text(path, text):
     lines = code.split("\n")
     compiled = "\n".join(l if keep else "" for l, keep in zip(lines, active_lines(plain)))
     allowed = next((rules for suffix, rules in ALLOWED_IN.items() if path.replace(os.sep, "/").endswith(suffix)), set())
+    calls = dict(next((c for suffix, c in ALLOWED_CALLS.items() if path.replace(os.sep, "/").endswith(suffix)), {}))
 
     def line_of(pos):
         return compiled.count("\n", 0, pos) + 1
@@ -243,7 +250,11 @@ def scan_text(path, text):
             k = line_of(m.start())
             if lines[k - 1].strip() in ALLOWED_LINES:
                 continue
-            found.append((path, k, name, " ".join(m.group(0).split())))
+            what = " ".join(m.group(0).split())
+            if calls.get((name, what), 0) > 0:
+                calls[(name, what)] -= 1
+                continue
+            found.append((path, k, name, what))
     for m in IMP.finditer(compiled):
         found.append((path, line_of(m.start()), "import", m.group(0).strip()))
     for m in WORD.finditer(compiled):
@@ -308,6 +319,12 @@ PROBES = [
     ("Window titles and app names", "Probe.swift",
      "let t = info[kCGWindowName as String]\nlet o = info[kCGWindowOwnerName as String]\nlet n = NSWorkspace.shared.frontmostApplication?.localizedName\n",
      {("names", "kCGWindowName"), ("names", "kCGWindowOwnerName"), ("names", "frontmostApplication"), ("names", "localizedName")}),
+    ("The one execv, in the comeback file", "Sources/SafeSightMacTestingEdition/Comeback.swift",
+     "static let inPlace = { (p: P, a: A) in _ = execv(p, a) }\n", set()),
+    ("Anything else that runs a program in the comeback file, and a second execv", "Sources/SafeSightMacTestingEdition/Comeback.swift",
+     "_ = execv(p, a)\n_ = execv(q, b)\n_ = execve(p, a, e)\n_ = Darwin.execv(p, a)\n_ = posix_spawn(&pid, p, nil, nil, a, nil)\nlet t = Process()\n",
+     {("spawn", "execv("), ("spawn", "execve("), ("spawn", "Darwin.execv("), ("spawn", "posix_spawn"), ("spawn", "Process(")}),
+    ("execv anywhere else", "Sources/SafeSightMacTestingEdition/StallNote.swift", "_ = execv(p, a)\n", {("spawn", "execv(")}),
     ("Paths and launchd words in strings", "Probe.swift",
      'let a = "/usr/local/bin/x"\nlet b = "\\(home)/Library/LaunchAgents/x.plist"\n',
      {("system path", "/usr/local/bin/x"), ("word", "LaunchAgents")}),

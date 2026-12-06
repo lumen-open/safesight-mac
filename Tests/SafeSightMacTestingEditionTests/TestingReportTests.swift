@@ -99,12 +99,23 @@ import Testing
     }
 
     /// After the stall watchdog ended the last run, the report says when, and the menu's words say the covers came down.
+    /// A run started again after a stall, and one that closed without being quit, say so too.
     @Test func itSaysWhenTheLastRunEndedItself() {
         var f = facts
         #expect(!TestingReport.text(facts: f, stats: TestingStats(), running: 1, cpu: 0, note: "").contains("Last run"))
-        f.endedItselfAt = Date(timeIntervalSince1970: 1_795_000_000)
+        let at = Date(timeIntervalSince1970: 1_795_000_000), iso = ISO8601DateFormatter().string(from: at)
+        f.lastRun = .endedItself(at: at)
         let t = TestingReport.text(facts: f, stats: TestingStats(), running: 1, cpu: 0, note: "")
-        #expect(t.contains("Last run: ended itself at " + ISO8601DateFormatter().string(from: f.endedItselfAt!) + " after it stopped responding"))
+        #expect(t.contains("Last run: ended itself at " + iso + " after it stopped responding"))
+        f.lastRun = .startedAgain(at: at, times: 1)
+        #expect(TestingReport.text(facts: f, stats: TestingStats(), running: 1, cpu: 0, note: "")
+            .contains("Last run: stopped responding at \(iso) and started again by itself (1 in 10 minutes)"))
+        f.lastRun = .stayedClosed(at: at, times: 3)
+        #expect(TestingReport.text(facts: f, stats: TestingStats(), running: 1, cpu: 0, note: "")
+            .contains("Last run: stopped responding at \(iso) and stayed closed after starting again 3 times in 10 minutes"))
+        f.lastRun = .closedUnexpectedly(since: at)
+        #expect(TestingReport.text(facts: f, stats: TestingStats(), running: 1, cpu: 0, note: "")
+            .contains("Last run: closed without being quit (running since \(iso))"))
         let line = AppText.testingEndedItself(at: "14:02")
         #expect(line == "Last time, SafeSight Mac Testing stopped responding and ended itself at 14:02. Its covers came down then.")
         #expect(AppText.testingAll.contains(AppText.testingEndedItself(at: "12:00")))

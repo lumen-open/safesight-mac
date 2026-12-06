@@ -7,7 +7,9 @@
 #  2. Its binary links no framework and names no function, class or path that could install a launch daemon or
 #     agent, a login item, a privileged helper, a system extension or a profile; create an account or change a
 #     password; ask for an administrator or use the keychain; run another program or script; reach the network;
-#     save a picture of the screen; or take the screen, the keyboard or the pointer away from the person.
+#     save a picture of the screen; or take the screen, the keyboard or the pointer away from the person. The one
+#     process call it may import is `execv`, with which the stall watchdog starts the app's own executable again in
+#     place (Comeback.swift; the source scan allows it there only, once).
 #  3. Its bundle is a plain app (nothing in it that macOS would install or start), with the Testing name and an
 #     identifier ending in .testing, signed with exactly one entitlement: the App Sandbox.
 #  4. The release app contains no part of the Testing edition (no emergency quit), and no Testing build is a lab
@@ -124,7 +126,8 @@ nm -u "$bin" > "$tmp/imports.txt"
 calls='^_SMAppService|_OBJC_CLASS_\$_SMAppService|^_SMJob|^_SMLoginItem|^_SMCopyAllJob|^_LSSharedFileList|^_kLSSharedFileList'
 calls="$calls"'|^_Authorization|_OBJC_CLASS_\$_SFAuthorization|^_SecKeychain|^_SecItem|^_SecTrustSettingsSet|^_SecCertificateAddToKeychain|^_SecAccess'
 calls="$calls"'|_OBJC_CLASS_\$_OSSystemExtension|^_KextManager|^_es_new_client|^_CSIdentity|_OBJC_CLASS_\$_OD(Node|Record|Session|Query)|_OBJC_CLASS_\$_CB(User)?Identity'
-calls="$calls"'|^_set(e|re|res)?[ug]id$|^_initgroups$|^_[lf]?chown$|^_posix_spawnp?$|^_exec(l|lp|le|v|ve|vp|vP)$|^_v?fork$|^_system$|^_popen$|^_kill(pg)?$|^_ptrace$|^_task_for_pid$'
+# `_execv` is not listed: the start again in place (see 2. above). Every other exec, spawn and fork is.
+calls="$calls"'|^_set(e|re|res)?[ug]id$|^_initgroups$|^_[lf]?chown$|^_posix_spawn|^_exec(l|lp|le|ve|vp|vP|t|vpe)$|^_fexecve$|^_v?fork$|^_system$|^_popen$|^_kill(pg)?$|^_ptrace$|^_task_for_pid$'
 calls="$calls"'|_OBJC_CLASS_\$_NSTask$|_OBJC_CLASS_\$_NSAppleScript|_OBJC_CLASS_\$_NSUser(Unix|AppleScript|Automator)?(Script)?Task|_OBJC_CLASS_\$_OSAScript|^_AESendMessage|^_AECreateAppleEvent|_OBJC_CLASS_\$_SBApplication'
 calls="$calls"'|^_xpc_connection_create|_OBJC_CLASS_\$_NSXPCConnection|_OBJC_CLASS_\$_NSXPCListener'
 calls="$calls"'|^_socket$|^_connect$|^_bind$|^_listen$|^_accept$|^_sendto$|^_getaddrinfo$|^_gethostbyname|_OBJC_CLASS_\$_NSURL(Session|Connection|Request)|^_CFSocket|^_CFStreamCreatePairWithSocket|^_nw_|^_SCNetworkReachability|^_CFHTTP|_OBJC_CLASS_\$_WKWebView'
@@ -215,7 +218,8 @@ if nm "$rel" | grep -q 'SafeSightMacTestingEdition'; then bad "the release app l
 
 if [ "$fail" = 0 ]; then
   echo "Testing edition check: no lock, installer, account, admin, launchd, login-item, helper, extension, profile,"
-  echo "process, network, recording or screen-takeover API; sandboxed with one entitlement; release app unchanged"
+  echo "process (but starting itself again in place), network, recording or screen-takeover API; sandboxed with one"
+  echo "entitlement; release app unchanged"
 else
   echo "FAIL"; exit 1
 fi
