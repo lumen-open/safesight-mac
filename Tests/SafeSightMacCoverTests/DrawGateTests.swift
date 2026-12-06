@@ -89,13 +89,18 @@ import Testing
         #expect(r.presenter.applied.count - before == 1)
     }
 
-    /// The same, after the lock screen took the canvases off.
+    /// The same, after the lock took the canvases off. They stay under the lock screen while it is seen, and come off
+    /// when it goes while the session is still locked.
     @Test func afterTheLockScreenTheNextUpdateIsDrawn() {
         let (r, g) = judged()
         let plan = with([CGRect(x: 10, y: 10, width: 40, height: 40)])
         r.coordinator.deliver(plan, generation: g)
         r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true, screenLocked: true, lockScreenUp: true)
         r.coordinator.tick()
+        #expect(r.presenter.removed == 0, "kept under the lock screen")
+        r.os.state.lockScreenUp = false
+        r.os.now += CoverCoordinator.lockScreenRecheck; r.coordinator.tick()
+        r.os.now += CoverCoordinator.lockScreenGone; r.coordinator.tick()
         #expect(r.presenter.removed >= 1)
         r.os.state = SystemState(displaysAsleep: false, sessionOnConsole: true)
         r.coordinator.tick()

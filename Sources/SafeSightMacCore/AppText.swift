@@ -140,6 +140,10 @@ public enum AppText {
     public static func testingEndedItself(at time: String) -> String {
         "Last time, \(testingName) stopped responding and ended itself at \(time). Its covers came down then."
     }
+    /// Shown in the menu when the last run ended without being quit (and not because it stopped responding).
+    public static func testingClosedUnexpectedly(since time: String) -> String {
+        "Last time, \(testingName) closed without being quit. It had been running since \(time), and its covers came down when it closed."
+    }
     public static let testingReportNoteLabel = "Your note (what happened, in words; it appears in the report below):"
     /// The "How it works" window's title and opening paragraphs in the Testing edition.
     public static let testingHowItWorksTitle = "How \(testingName) works"
@@ -176,7 +180,8 @@ public enum AppText {
         [testingName, testingLine, testingLineNoShortcut, testingBadge, testingTitle, testingDetail, testingShortcutTaken,
          testingShortcutOtherCopy, testingNotSandboxed, testingNotSandboxedDetail, testingAlreadyRunning, testingQuit, testingRemove,
          testingRemovedTitle, testingRemovedDetail, testingRemovedOpenSettings, testingRemovedShowApp, testingRemovedDone,
-         testingHowItWorksTitle, testingReportMenu, testingReportTitle, testingReportIntro, testingReportNoteLabel, testingEndedItself(at: "12:00")] + testingHowItWorksBody
+         testingHowItWorksTitle, testingReportMenu, testingReportTitle, testingReportIntro, testingReportNoteLabel, testingEndedItself(at: "12:00"),
+         testingClosedUnexpectedly(since: "12:00")] + testingHowItWorksBody
     }
 
     // MARK: The repair card

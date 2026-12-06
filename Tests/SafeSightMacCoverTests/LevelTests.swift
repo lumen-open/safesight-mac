@@ -22,6 +22,28 @@ import Testing
         #expect(CoverPanel.make(frame: CGRect(x: 0, y: 0, width: 10, height: 10)).level == CoverLevels.canvas)
     }
 
+    /// The canvases now stay under the lock screen for the whole lock. They stay at the same level as before (1990,
+    /// below loginwindow's 2001 and 2004) and click-through: being moved to where a display came back changes only the
+    /// frame. Nothing else sets a canvas's level after it is made.
+    @Test func aCanvasKeptUnderTheLockScreenStaysAtItsLevelAndClickThrough() {
+        #expect(CoverLevels.canvas.rawValue == 1990 && CoverLevel.canvas < CoverLevel.lockScreenSeen)
+        let p = CoverPanel.make(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let display = CGRect(x: 0, y: 0, width: 300, height: 200)
+        #expect(CoverCanvas.placement(of: p.frame, display: display, primaryHeight: 200) == nil, "in place: left alone")
+        // The display comes back with new bounds (another resolution): the canvas is moved there, nothing else changes.
+        let back = CGRect(x: 0, y: 0, width: 640, height: 400)
+        let moved = CoverCanvas.placement(of: p.frame, display: back, primaryHeight: 400)
+        #expect(moved == CGRect(x: 0, y: 0, width: 640, height: 400))
+        if let moved { p.setFrame(moved, display: false) }
+        #expect(p.frame.size == CGSize(width: 640, height: 400))
+        // A display placed right of a 900-point-high main display, in Cocoa's flipped space.
+        #expect(CoverCanvas.placement(of: p.frame, display: CGRect(x: 1440, y: 0, width: 800, height: 500), primaryHeight: 900)
+                == CGRect(x: 1440, y: 400, width: 800, height: 500))
+        // No main display (all asleep and out of the lists): no height to place by, so the canvas keeps its place.
+        #expect(CoverCanvas.placement(of: p.frame, display: back, primaryHeight: 0) == nil)
+        #expect(p.level == CoverLevels.canvas && p.ignoresMouseEvents && !p.canBecomeKey)
+    }
+
     @Test func theAppsOwnMenuIsLiftedAboveTheCovers() {
         let menu = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless], backing: .buffered, defer: true)
         menu.level = .popUpMenu

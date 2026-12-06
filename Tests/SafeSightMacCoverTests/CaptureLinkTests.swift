@@ -261,7 +261,7 @@ struct Fail: Equatable { let display: UInt32; let cause: FaultCause; let generat
         os.list = l
         coordinator = CoverCoordinator(presenter: presenter, generations: GenerationCounter(), read: { _ in os.list },
                                        flush: {}, clock: { os.now }, state: { _ in os.state },
-                                       secondsSinceInput: { os.secondsSinceInput })
+                                       secondsSinceInput: { os.secondsSinceInput }, activeIDs: { os.list?.ids })
         link = CaptureLink(coordinator: coordinator)
         link.keepsRequests = true
         link.attach(capture)

@@ -73,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+        r.removed = { [weak self] id in MainActor.assumeIsolated { self?.watcher.displayRemoved(id) } }
+        r.added = { [weak self] id in MainActor.assumeIsolated { self?.watcher.displayAdded(id) } }
         r.start()
         reconfiguration = r
         // Sleep, display sleep and a session switch hold every cover until their own counterpart.
@@ -119,7 +121,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Thread.isMainThread { MainActor.assumeIsolated { run(self) } } else { DispatchQueue.main.async { run(self) } }
     }
 
+    /// Quit from the menu or the repair card. The Testing edition empties its running note first, before anything that
+    /// could be stuck: the next launch says nothing about a run its owner quit.
+    private func quitApp() {
+        #if SAFESIGHTMAC_TESTING
+        testing.quitting()
+        #endif
+        NSApp.terminate(nil)
+    }
+
     func applicationWillTerminate(_ note: Notification) {
+        #if SAFESIGHTMAC_TESTING
+        // Also when macOS quits it (log out, restart): a quit nobody needs telling about.
+        testing.quitting()
+        #endif
         DistributedNotificationCenter.default().removeObserver(self)
         reconfiguration?.stop()
         watcher.stop()
@@ -151,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watcher.repairActions = RepairCard.Actions(
             tryAgain: { [weak self] in self?.tryAgain() },
             pause: allowed ? { [weak self] in self?.pauseFromCard() } : nil,
-            quit: { NSApp.terminate(nil) })
+            quit: { [weak self] in self?.quitApp() })
     }
 
     private func startIfAllowed() {
@@ -315,11 +330,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if SAFESIGHTMAC_TESTING
         menu.addItem(item(AppText.testingReportMenu) { [weak self] in self?.testing.showReport() })
         menu.addItem(item(AppText.testingRemove) { [weak self] in self?.removeEverything() })
-        let quit = item(AppText.testingQuit) { NSApp.terminate(nil) }
+        let quit = item(AppText.testingQuit) { [weak self] in self?.quitApp() }
         testing.showShortcut(on: quit)
         menu.addItem(quit)
         #else
-        menu.addItem(item(AppText.quit) { NSApp.terminate(nil) })
+        menu.addItem(item(AppText.quit) { [weak self] in self?.quitApp() })
         #endif
     }
 

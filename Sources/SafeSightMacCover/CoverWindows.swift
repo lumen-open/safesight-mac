@@ -569,6 +569,17 @@ public final class CoverCanvas: CoverPresenter {
 
     static var primaryHeight: CGFloat { CGDisplayBounds(CGMainDisplayID()).height }
 
+    /// Where a canvas now at `current` must go for a display at `display` (global display points), or nil to leave it.
+    /// A display that comes back with new bounds (another resolution, another place) gets its canvas moved there. With no
+    /// main display (every display asleep and gone from the lists) there is no height to place by: a canvas already up
+    /// keeps its place, so it is where its display comes back. Only the frame changes: the level and click-through are
+    /// set once, when the panel is made (`CoverPanel.make`).
+    static func placement(of current: CGRect, display: CGRect, primaryHeight: CGFloat) -> CGRect? {
+        guard primaryHeight > 0 else { return nil }
+        let frame = CoverLayout.canvasFrame(display: display, primaryHeight: primaryHeight)
+        return frame == current ? nil : frame
+    }
+
     /// The screen showing a display, by its identifier.
     static func screen(_ id: UInt32) -> NSScreen? {
         NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id }
@@ -590,13 +601,16 @@ public final class CoverCanvas: CoverPresenter {
         for (id, p) in panels where !ids.contains(id) { p.orderOut(nil); panels[id] = nil; drawn[id] = nil }
         let now = ProcessInfo.processInfo.systemUptime
         let theme = CoverTheme.current
+        let primaryHeight = Self.primaryHeight
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for plan in plans {
-            let frame = CoverLayout.canvasFrame(display: plan.display.bounds, primaryHeight: Self.primaryHeight)
+            let frame = CoverLayout.canvasFrame(display: plan.display.bounds, primaryHeight: primaryHeight)
             let panel = panels[plan.display.id] ?? CoverPanel.make(frame: frame)
             panels[plan.display.id] = panel
-            if panel.frame != frame { panel.setFrame(frame, display: false) }
+            if let moved = Self.placement(of: panel.frame, display: plan.display.bounds, primaryHeight: primaryHeight) {
+                panel.setFrame(moved, display: false)
+            }
             let root = panel.contentView!.layer!
             root.frame = CGRect(origin: .zero, size: frame.size)
             let screen = Self.screen(plan.display.id)

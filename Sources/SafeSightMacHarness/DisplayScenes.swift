@@ -99,7 +99,8 @@ enum DisplayScenes {
         let recorder = Recorder(), os = OS(), generations = GenerationCounter(), pipelines = Pipelines()
         func list(_ s: [Screen]) -> DisplayList { DisplayList(displays: s.map(\.display), main: 1) }
         let coordinator = CoverCoordinator(presenter: recorder, generations: generations, read: { _ in os.list }, flush: {}, clock: { os.now },
-                                           state: { _ in SystemState(displaysAsleep: false, sessionOnConsole: true) })
+                                           state: { _ in SystemState(displaysAsleep: false, sessionOnConsole: true) },
+                                           activeIDs: { os.list?.ids })
         coordinator.restartCapture = { g in os.restarts += 1; os.lastRestart = g }
         coordinator.judging = { _, required in
             for (id, p) in pipelines.all { if let r = required[id], r > p.requiredGeneration { p.cover(because: .displayChanging, until: r) } }
