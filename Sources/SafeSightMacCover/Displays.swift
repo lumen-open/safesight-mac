@@ -230,6 +230,13 @@ public final class CoverCoordinator {
     /// While locked, no display was listed at the last look (all asleep and out of the lists): when one is listed again,
     /// the wait for the lock screen starts again (`lockScreenWait`).
     private var lockedWithNoDisplay = false
+    /// While locked: the lock screen has been seen since the wait for it last started. Only then may the wait start
+    /// again (a display joining, or one listed again after none was): a display that keeps leaving and coming back
+    /// cannot put off for ever the end of the wait for a lock screen never seen.
+    private var lockWaitEarned = false
+    /// A listed display has been read awake since this time, while a sleep or display-sleep hold waits to end: after
+    /// `departedKeep` of it, a kept display still reading asleep no longer holds the sleep on.
+    private var listedAwakeSince: TimeInterval?
     /// Displays macOS said were removed (`displayRemoved`), until macOS says one was added again or CoreGraphics' active
     /// list shows it again: never kept.
     private var removedBySystem: Set<UInt32> = []
@@ -327,6 +334,7 @@ public final class CoverCoordinator {
         guard running else { return }
         let ends = reason == .change ? clock() + Self.unfinishedChange : nil
         if holdSince[reason] == nil { holdSince[reason] = clock() }
+        if reason == .sleep || reason == .displaysAsleep { listedAwakeSince = nil }
         coverage.hold(reason, until: ends)
         if ends != nil { wake?(Self.unfinishedChange) }
         if reason != .change, !coverage.holds.contains(.locked), state(coverage.list.ids).away {
@@ -358,6 +366,12 @@ public final class CoverCoordinator {
         // now. The canvases stay, covered whole and below its level, until it is seen or `lockScreenWait` has passed.
         if saverEnds, coverage.holds.contains(.locked) { holdSince[.locked] = clock(); resetLockWatch() }
         if reason == .locked { resetLockWatch() }
+        // The Mac or its displays wake while the screen is locked: the lock screen is drawn again only now, so the wait
+        // for it starts now, and nothing seen or missed before the sleep counts (a lock screen missed just before the
+        // sleep would otherwise take every canvas off at the wake).
+        if reason == .sleep || reason == .displaysAsleep, coverage.holds.contains(reason), coverage.holds.contains(.locked) {
+            holdSince[.locked] = clock(); resetLockWatch()
+        }
         // Every hold ending counts for `departedKeep`: a display that dropped out while the Mac slept keeps its canvas a
         // while after the wake, until it is back or gone for good.
         if coverage.holds.contains(reason) || saverEnds { holdEndedAt = clock() }
@@ -525,7 +539,9 @@ public final class CoverCoordinator {
         // takes a moment (seconds, on a slow Mac) to be drawn after the session says it is locked; until it is seen they
         // stay too, for `lockScreenWait` at most. If it is never seen in that time, or it stops being seen for
         // `lockScreenGone` while the screen is still locked, every canvas is taken off. With no display listed at all
-        // (every display asleep and dropped from the lists) nothing is in sight, and they stay. Everything counts as
+        // (every display asleep and dropped from the lists) nothing is in sight, and they stay, unless the lock screen was
+        // never seen and that wait is over. The wait starts again only after the lock screen was seen (a display joining,
+        // one listed again) and at the end of a sleep or display-sleep hold. Everything counts as
         // covered whole meanwhile, and is drawn covered whole on the way back.
         //
         // While the screen saver runs, the canvases stay up, covered whole, locked or not: with a password asked at once
@@ -599,34 +615,40 @@ public final class CoverCoordinator {
 
     // MARK: The lock screen and displays that left
 
-    private func resetLockWatch() {
+    private func resetLockWatch(keepEarned: Bool = false) {
         lockScreenSeen = false; lockScreenMissingSince = nil; lockScreenCheckDue = nil; lockedWithNoDisplay = false
         lockListed = nil
+        if !keepEarned { lockWaitEarned = false }
     }
 
     /// During the lock (the screen saver not running): whether the canvases stay, and whether the lock screen is seen.
-    /// With no display listed (every display asleep and out of the lists) nothing is in sight: they stay, and nothing
-    /// counts as seen. When a display is listed again, the lock screen is waited for afresh, `lockScreenWait` at most:
-    /// after a wake it may take as long to be drawn as at the lock.
+    /// With no display listed (every display asleep and out of the lists) nothing is in sight: they stay, unless the
+    /// lock screen was never seen and the wait for it is over, and nothing counts as seen. When a display is listed again, the lock screen is waited for afresh, `lockScreenWait` at most:
+    /// after a wake it may take as long to be drawn as at the lock. The wait starts afresh only if the lock screen was
+    /// seen since it last started (`lockWaitEarned`); otherwise the wait already running goes on, so it always ends.
     private func canvasesStayWhileLocked(_ now: TimeInterval) -> (stay: Bool, seen: Bool) {
         if coverage.list.displays.isEmpty {
-            if !lockedWithNoDisplay { resetLockWatch(); lockedWithNoDisplay = true }
-            return (true, false)
+            if !lockedWithNoDisplay { resetLockWatch(keepEarned: true); lockedWithNoDisplay = true }
+            // They stay if the lock screen was seen since the wait started, or that wait is not over: a lock screen never
+            // seen in time does not get its canvases back by every display leaving.
+            return (lockWaitEarned || now - (holdSince[.locked] ?? now) < Self.lockScreenWait, false)
         }
         if lockedWithNoDisplay {
+            let earned = lockWaitEarned
             resetLockWatch()
-            holdSince[.locked] = now
+            if earned { holdSince[.locked] = now }
         }
         // A display that joins during the lock (plugged in, or back from sleep): the lock screen takes a moment to reach
-        // it, so it is waited for afresh, as at the lock.
+        // it, so it is waited for afresh, as at the lock, if it was seen since the wait last started.
         let ids = Set(coverage.list.ids)
-        if let before = lockListed, !ids.isSubset(of: before) {
-            lockScreenSeen = false; lockScreenMissingSince = nil
+        if let before = lockListed, !ids.isSubset(of: before), lockWaitEarned {
+            lockScreenSeen = false; lockScreenMissingSince = nil; lockWaitEarned = false
             holdSince[.locked] = now
         }
         lockListed = ids
         if state(coverage.list.ids).lockScreenUp {
             lockScreenSeen = true
+            lockWaitEarned = true
             lockScreenMissingSince = nil
             return (true, true)
         }
@@ -682,9 +704,16 @@ public final class CoverCoordinator {
         let waiting = coverage.holds.filter { $0 != .change }
         guard !waiting.isEmpty else { return }
         // The displays kept after they left count too: a display asleep can drop out of the lists (every display, in the
-        // virtual Mac), and read from the listed ones only it would look awake.
+        // virtual Mac), and read from the listed ones only it would look awake. Not for ever: once a listed display has
+        // been awake for `departedKeep`, a kept display still reading asleep no longer holds the sleep on (a lost wake
+        // notification would otherwise hold the display in use covered whole with no end).
         let listed = coverage.list.ids
-        let s = state(listed + departed.keys.filter { !listed.contains($0) }.sorted())
+        var s = state(listed)
+        if !listed.isEmpty, !s.displaysAsleep { listedAwakeSince = listedAwakeSince ?? now } else { listedAwakeSince = nil }
+        let kept = departed.keys.filter { !listed.contains($0) }.sorted()
+        if !kept.isEmpty, now - (listedAwakeSince ?? now) < Self.departedKeep, state(kept).displaysAsleep {
+            s.displaysAsleep = true
+        }
         // With no display listed at all, a sleep is never taken as over: the wake notification, or a display back, ends it.
         let noneListed = coverage.list.displays.isEmpty
         for reason in waiting.sorted(by: { "\($0)" < "\($1)" }) {
