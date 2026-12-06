@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Builds release products and the normal Testing edition WITHOUT the lab flag, and fails if any stand-in code, symbol or
-# string, the lab event log, or the lab switch for a stricter clean-cache rule (`labSetCleanRule`) is present in them
+# string, the lab event log, its log of large changes (`LabFlashLog`), or the lab switch for a stricter clean-cache rule
+# (`labSetCleanRule`) is present in them
 # (register SD-139, test ST-043). Only a lab build (SAFESIGHTMAC_LAB=1, or `tools/make-app.sh --testing --lab`) has them.
 # Usage: tools/check-no-standin.sh                 builds the release products and the Testing app, and checks them
 #        tools/check-no-standin.sh FILE...         checks these binaries only (tools/make-app.sh checks what it built)
@@ -11,7 +12,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 unset SAFESIGHTMAC_LAB KESTREL_LAB SAFESIGHTMAC_TESTING
-pattern='standin|labforced|checkerstandin|labtilescores|LabTile|LabEventLog|lab-events|labSetCleanRule|labCleanRule'
+pattern='standin|labforced|checkerstandin|labtilescores|LabTile|LabEventLog|lab-events|labSetCleanRule|labCleanRule|LabFlashLog'
 fail=0
 count() {
   [ -f "$1" ] || { echo "FAIL: no binary at $1"; exit 2; }
