@@ -75,12 +75,15 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
         }
         for p in plans where p.items.count <= 12 { labDrawnAll[p.display.id] = nil }
         if plans.isEmpty { labDrawnAll = [:] }
+        labFlash.canvasChanged(at: ProcessInfo.processInfo.systemUptime)
         #endif
         onDrawn?(plans)
     }
     #if SAFESIGHTMAC_LAB
     /// The last full list of rectangles written per display (`drawall`), on the main thread.
     @MainActor private var labDrawnAll: [UInt32: String] = [:]
+    /// Large changes: the window in front of each, and whether the frame differs from the last judged one at all.
+    private let labFlash = LabFlashLog(ownPID: getpid())
     /// When each display's held covers were last written (`held`), and whether any were; under `labHeldLock`.
     private var labHeldAt: [UInt32: (at: TimeInterval, any: Bool)] = [:]
     private let labHeldLock = NSLock()
@@ -366,11 +369,26 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
         let area = frame.dirty?.reduce(0) { $0 + $1.w * $1.h }
         let box = frame.dirty?.reduce(CGRect.null) { $0.union(CGRect(x: $1.x, y: $1.y, width: $1.w, height: $1.h)) }
         LabEventLog.shared.log("cap d=\(frame.display.id) g=\(frame.generation) st=\(frame.status.rawValue) img=\(frame.image != nil) dirty=\(frame.dirty.map { String($0.count) } ?? "nil") px=\(area.map(String.init) ?? "-") box=\(box.map { $0.isNull ? "-" : LabEventLog.rect($0) } ?? "-")")
+        for line in labFlash.lines(for: frame, now: at, windows: Self.labWindows) { LabEventLog.shared.log(line) }
         #endif
         if frames.offer(frame, now: ProcessInfo.processInfo.systemUptime) {
             judgeQueue.async { [weak self] in self?.judgeNext() }
         }
     }
+
+    #if SAFESIGHTMAC_LAB
+    /// The on-screen windows, front to back: numbers only (pid, layer, window number, bounds), never a name or title.
+    private static func labWindows() -> [LabFlashLog.Window] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { d in
+            guard let pid = d[kCGWindowOwnerPID as String] as? Int32, let layer = d[kCGWindowLayer as String] as? Int,
+                  let number = d[kCGWindowNumber as String] as? UInt32,
+                  let b = d[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: b as CFDictionary) else { return nil }
+            return LabFlashLog.Window(pid: pid, layer: layer, number: number, bounds: bounds)
+        }
+    }
+    #endif
 
     // MARK: Judging queue
 
@@ -430,6 +448,9 @@ final class WatcherController: CaptureSink, @unchecked Sendable {
             plan = fresh.readable ? p.refreshHoles(fresh) : p.cover(because: .windowListUnreadable)
         }
         let ended = ProcessInfo.processInfo.systemUptime
+        #if SAFESIGHTMAC_LAB
+        if f.status == .complete, let img = f.image, let map = f.map { labFlash.judged(id, image: img, map: map, generation: f.generation) }
+        #endif
         let wants = p.needsAnotherLook, leftOver = p.looksEveryTick, timings = p.lastTimings, idle = f.status == .idle
         #if SAFESIGHTMAC_LAB
         do {
