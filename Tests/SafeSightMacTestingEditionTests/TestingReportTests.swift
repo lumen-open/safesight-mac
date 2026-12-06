@@ -103,10 +103,10 @@ import Testing
         var f = facts
         #expect(!TestingReport.text(facts: f, stats: TestingStats(), running: 1, cpu: 0, note: "").contains("Last run"))
         let at = Date(timeIntervalSince1970: 1_795_000_000), iso = ISO8601DateFormatter().string(from: at)
-        f.lastRun = .endedItself(at: at, since: nil)
+        f.lastRun = .endedItself(at: at, since: nil, tried: false)
         let t = TestingReport.text(facts: f, stats: TestingStats(), running: 1, cpu: 0, note: "")
         #expect(t.contains("Last run: ended itself at " + iso + " after it stopped responding"))
-        f.lastRun = .closedUnexpectedly(since: at)
+        f.lastRun = .closedUnexpectedly(since: at, cameBack: 0)
         #expect(TestingReport.text(facts: f, stats: TestingStats(), running: 1, cpu: 0, note: "")
             .contains("Last run: closed without being quit (running since \(iso))"))
         let line = AppText.testingEndedItself(at: "14:02")

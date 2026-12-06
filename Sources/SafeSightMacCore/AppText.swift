@@ -140,6 +140,22 @@ public enum AppText {
     public static func testingEndedItself(at time: String) -> String {
         "Last time, \(testingName) stopped responding and ended itself at \(time). Its covers came down then."
     }
+    /// Shown in the menu of a copy that took over after the last one stopped responding.
+    public static func testingCameBack(at time: String) -> String {
+        "At \(time), \(testingName) stopped responding, so it started again by itself. Its covers stayed up while it did."
+    }
+    /// Shown in the menu when the last run stopped responding, asked to start again, and that did not finish in time.
+    public static func testingEndedItselfTried(at time: String) -> String {
+        "Last time, \(testingName) stopped responding at \(time). It tried to start again by itself but couldn't, so it closed, and its covers came down then."
+    }
+    /// Shown in the menu when the last run stopped responding once too often to start again.
+    public static func testingStayedClosed(at time: String, times: Int, minutes: Int) -> String {
+        "Last time, \(testingName) stopped responding at \(time). It had already started again by itself \(times) times in \(minutes) minutes, so it stayed closed, and its covers came down then."
+    }
+    /// Shown in the menu when the last run, itself started again after a stall, ended without being quit.
+    public static func testingClosedUnexpectedlyAfterComingBack(since time: String) -> String {
+        "Last time, \(testingName) closed without being quit. It had started again by itself after it stopped responding, and had been running since \(time); its covers came down when it closed."
+    }
     /// Shown in the menu when the last run ended without being quit (and not because it stopped responding).
     public static func testingClosedUnexpectedly(since time: String) -> String {
         "Last time, \(testingName) closed without being quit. It had been running since \(time), and its covers came down when it closed."
@@ -181,7 +197,9 @@ public enum AppText {
          testingShortcutOtherCopy, testingNotSandboxed, testingNotSandboxedDetail, testingAlreadyRunning, testingQuit, testingRemove,
          testingRemovedTitle, testingRemovedDetail, testingRemovedOpenSettings, testingRemovedShowApp, testingRemovedDone,
          testingHowItWorksTitle, testingReportMenu, testingReportTitle, testingReportIntro, testingReportNoteLabel, testingEndedItself(at: "12:00"),
-         testingClosedUnexpectedly(since: "12:00")] + testingHowItWorksBody
+         testingClosedUnexpectedly(since: "12:00"),
+         testingCameBack(at: "12:00"), testingEndedItselfTried(at: "12:00"), testingStayedClosed(at: "12:00", times: 3, minutes: 10),
+         testingClosedUnexpectedlyAfterComingBack(since: "12:00")] + testingHowItWorksBody
     }
 
     // MARK: The repair card

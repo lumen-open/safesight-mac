@@ -5,8 +5,8 @@
 // Every way to quit (the menu, the repair card, ⌃⌥⌘Q) is handled on the main thread. If that thread were ever stuck,
 // a cover could stay up with nothing on the Mac able to lower it except Activity Monitor, and an app with no Dock
 // icon is not listed in the Force Quit window. So a timer on another thread watches the main thread's heartbeat, and
-// after `limit` seconds of silence with a cover up, it ends the app. Nothing starts the Testing edition again: its
-// owner opens it when they want it.
+// after `limit` seconds of silence with a cover up, it ends the app, which then starts again with its covers kept up
+// (Handover); past the limit of starts again, or once its owner chose to quit, it stays ended.
 //
 // The heartbeat proves the main thread ran: each check asks the main queue to answer (one question at a time), and
 // the answer is the beat. A timer on the main run loop could be held back by macOS to save energy (App Nap, timer
@@ -84,6 +84,11 @@ public final class StallWatchdog: @unchecked Sendable {
     private let activity: CoverActivity
     private let action: @Sendable () -> Void
     private var timer: DispatchSourceTimer?
+    /// After every check, on the watchdog's queue: whether the main thread has been silent for `silentAfter` seconds or
+    /// more with a cover up (the quit key is then watched off the main thread, QuitKeyWatch).
+    public var onSilence: (@Sendable (Bool) -> Void)?
+    /// Seconds.
+    public static let silentAfter: TimeInterval = 1
     private let queue = DispatchQueue(label: TestingIdentifiers.watchdogQueue, qos: .userInteractive)
 
     /// `ask` runs a block on the main thread (the main queue; a stand-in in tests). `activity` is held while a cover is
@@ -136,12 +141,14 @@ public final class StallWatchdog: @unchecked Sendable {
     @discardableResult
     func check() -> Bool {
         let now = clock()
-        let (quit, askNow): (Bool, Bool) = lock.withLock {
-            let quit = Self.shouldQuit(silence: silence.check(at: now), coverShown: coverShown)
+        let (quit, askNow, silent): (Bool, Bool, Bool) = lock.withLock {
+            let seconds = silence.check(at: now)
+            let quit = Self.shouldQuit(silence: seconds, coverShown: coverShown)
             let askNow = !quit && !asking
             if askNow { asking = true }
-            return (quit, askNow)
+            return (quit, askNow, coverShown && seconds >= Self.silentAfter)
         }
+        onSilence?(silent)
         if quit { action(); return true }
         if askNow {
             ask { [weak self] in

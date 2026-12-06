@@ -110,6 +110,31 @@ import SafeSightMacCore
         #expect((took ?? 0) >= Int(limit), "not before the limit")
     }
 
+    /// The quit key is watched off the main thread only while it has been silent a second or more with a cover up:
+    /// never while it answers, never with no cover.
+    @Test func silenceIsReportedOnlyAfterASecondWithACoverUp() {
+        final class Seen: @unchecked Sendable {
+            let lock = NSLock(); var all: [Bool] = []
+            func add(_ b: Bool) { lock.withLock { all.append(b) } }
+            var last: Bool? { lock.withLock { all.last } }
+            var any: Bool { lock.withLock { all.contains(true) } }
+            func clear() { lock.withLock { all = [] } }
+        }
+        let r = Rig(), seen = Seen()
+        r.dog.onSilence = { seen.add($0) }
+        r.healthy(seconds: 30)
+        #expect(!seen.any, "an answering main thread is never silent")
+        r.clock.advance(1); r.dog.check()
+        #expect(seen.last == true, "silent past a second")
+        r.main.answer()
+        r.clock.advance(0.5); r.dog.check()
+        #expect(seen.last == false, "it answered")
+        seen.clear()
+        r.dog.setCoverShown(false)
+        _ = r.blocked(checks: 5)
+        #expect(!seen.any, "no cover: never")
+    }
+
     @Test func coversGoneMeansNoQuitEvenWhenStuck() {
         let r = Rig(cover: false)
         _ = r.blocked(checks: 30)

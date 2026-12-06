@@ -92,6 +92,14 @@ ALLOWED_IN = {
     "Sources/SafeSightMacTestingEdition/Removal.swift": {"delete"},
     # The stall note: the time the watchdog ended the app, in the app's own folder, read and removed at the next launch.
     "Sources/SafeSightMacTestingEdition/StallNote.swift": {"write", "make-move", "delete"},
+    # The handover after a stall: two small files in the app's own folder (Handover.swift).
+    "Sources/SafeSightMacTestingEdition/Handover.swift": {"write"},
+}
+# Single calls allowed in one file each, at most that many times there, matched exactly (no module in front): asking
+# Launch Services for a new copy of the app's own bundle after the stall watchdog ends it (Handover.swift). Anything else
+# of its kind there, or a second call, is still reported.
+ALLOWED_CALLS = {
+    "Sources/SafeSightMacTestingEdition/Handover.swift": {("other-apps", "openApplication"): 1},
 }
 
 COMPILED = [(name, re.compile(QUALIFIED + r"(?:" + rx + r")")) for name, rx in RULES] + \
@@ -231,6 +239,7 @@ def scan_text(path, text):
     lines = code.split("\n")
     compiled = "\n".join(l if keep else "" for l, keep in zip(lines, active_lines(plain)))
     allowed = next((rules for suffix, rules in ALLOWED_IN.items() if path.replace(os.sep, "/").endswith(suffix)), set())
+    calls = dict(next((c for suffix, c in ALLOWED_CALLS.items() if path.replace(os.sep, "/").endswith(suffix)), {}))
 
     def line_of(pos):
         return compiled.count("\n", 0, pos) + 1
@@ -243,7 +252,11 @@ def scan_text(path, text):
             k = line_of(m.start())
             if lines[k - 1].strip() in ALLOWED_LINES:
                 continue
-            found.append((path, k, name, " ".join(m.group(0).split())))
+            what = " ".join(m.group(0).split())
+            if calls.get((name, what), 0) > 0:
+                calls[(name, what)] -= 1
+                continue
+            found.append((path, k, name, what))
     for m in IMP.finditer(compiled):
         found.append((path, line_of(m.start()), "import", m.group(0).strip()))
     for m in WORD.finditer(compiled):
@@ -308,6 +321,14 @@ PROBES = [
     ("Window titles and app names", "Probe.swift",
      "let t = info[kCGWindowName as String]\nlet o = info[kCGWindowOwnerName as String]\nlet n = NSWorkspace.shared.frontmostApplication?.localizedName\n",
      {("names", "kCGWindowName"), ("names", "kCGWindowOwnerName"), ("names", "frontmostApplication"), ("names", "localizedName")}),
+    ("The one Launch Services call, in the handover file", "Sources/SafeSightMacTestingEdition/Handover.swift",
+     "NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c, completionHandler: nil)\n", set()),
+    ("A second one there, and anything else of its kind", "Sources/SafeSightMacTestingEdition/Handover.swift",
+     "NSWorkspace.shared.openApplication(at: u, configuration: c)\nNSWorkspace.shared.openApplication(at: v, configuration: c)\n"
+     "LSOpenFromURLSpec(&s, nil)\nNSWorkspace.shared.launchApplication(x)\nlet p = Process()\n",
+     {("other-apps", "openApplication"), ("other-apps", "LSOpenFromURLSpec"), ("other-apps", "launchApplication"), ("spawn", "Process(")}),
+    ("openApplication anywhere else", "Sources/SafeSightMacTestingEdition/StallNote.swift",
+     "NSWorkspace.shared.openApplication(at: u, configuration: c)\n", {("other-apps", "openApplication")}),
     ("Paths and launchd words in strings", "Probe.swift",
      'let a = "/usr/local/bin/x"\nlet b = "\\(home)/Library/LaunchAgents/x.plist"\n',
      {("system path", "/usr/local/bin/x"), ("word", "LaunchAgents")}),

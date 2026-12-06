@@ -11,4 +11,10 @@ public enum TestingIdentifiers {
     /// The running note: "running <pid> <seconds since 1970>", written at launch and emptied when the app is quit, so the
     /// next launch can tell a run that ended without being quit.
     public static let runningFile = "running.txt"
+    /// The handover file: how a stuck copy hands over to a new one (Handover).
+    public static let handoverFile = "handover.txt"
+    /// The restart ledger: this boot's starts again after a stall (Handover).
+    public static let restartsFile = "restarts.txt"
+    /// The queue that reads the quit key while the main thread is stuck (QuitKeyWatch).
+    public static let quitKeyQueue = "safesightmac.testing.quitkey"
 }

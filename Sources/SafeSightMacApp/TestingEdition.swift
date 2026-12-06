@@ -6,9 +6,11 @@
 //   line says to quit from the menu bar icon instead, the menu says whether another copy of the edition holds it,
 //   and the app asks for it again every two seconds until it has it.
 // - It checks and covers only inside the App Sandbox (Sandbox).
-// - If its main thread stops answering while a cover is up, it quits (StallWatchdog), and leaves the time in a note the
-//   next launch shows in the menu and the report (StallNote). A run that closed without being quit any other way is
-//   told there too, from the running note written at launch.
+// - If its main thread stops answering while a cover is up (StallWatchdog), it asks for a new copy of itself and keeps
+//   its covers up until the new copy's are on screen (Handover), at most three times in ten minutes; then it stays
+//   ended. How the last run ended, when it was not quit (it came back, ended itself, stayed closed, or closed some other
+//   way), is shown in the menu and the report (StallNote).
+// - Quit, ⌃⌥⌘Q (even while the main thread is stuck, QuitKeyWatch), Remove, log out and shut down end it for good.
 // - Its line is on the menu bar item, the menu, the repair card, whole-window and whole-display covers, any cover
 //   that hides half a display, and the "How it works" window.
 // - "Remove SafeSight Mac Testing" clears its own settings and data (Removal) and says what macOS keeps.
@@ -18,6 +20,7 @@ import Carbon.HIToolbox
 import SafeSightMacCore
 import SafeSightMacCover
 import SafeSightMacTestingEdition
+import SafeSightMacWatcher
 
 @MainActor
 final class TestingEditionApp {
@@ -36,6 +39,9 @@ final class TestingEditionApp {
     private var ending: RunEnding?
     /// How the last run ended, when its owner did not quit it: read once at launch from the notes it left (StallNote).
     private var lastRun: LastRun? { ending?.lastRun }
+    /// This copy's claim on a stuck copy's handover, until it has said its covers are on screen.
+    private var claim: Handover.Claim?
+    private var quitKeys: QuitKeyWatch?
 
     var shortcutWorks: Bool { emergency?.state.works ?? false }
     /// What macOS said about ⌃⌥⌘Q, read now (it changes when a retry succeeds), with whether another copy of the
@@ -49,10 +55,24 @@ final class TestingEditionApp {
 
     /// At launch. False only when another copy is already running: this one has then said so and is ending.
     func launch(watcher: WatcherController) -> Bool {
-        if SingleCopy.anotherCopyRunning() {
-            showAlreadyRunning()
-            return false
+        // Another copy running: this one goes on only if it takes over from a copy that is stuck at its end, which
+        // answers the claim (Handover); otherwise it is a second copy, and says so.
+        let others = SingleCopy.otherCopies()
+        var claimed: Handover.Claim?
+        if !others.isEmpty {
+            if let c = Handover.Claim.take(in: StallNote.folder(), running: others) {
+                switch c.awaitGo() {
+                case .go?: claimed = c
+                case .quit?: exit(0)                 // its owner quit during the stall: nothing more
+                default: break
+                }
+            }
+            guard claimed != nil else {
+                showAlreadyRunning()
+                return false
+            }
         }
+        claim = claimed
         self.watcher = watcher
         // The way out that needs nothing else: registered first, before anything can be covered.
         let e = EmergencyQuit { [weak self] in MainActor.assumeIsolated { self?.quitNow() } }
@@ -79,12 +99,19 @@ final class TestingEditionApp {
         // written, so the next launch can tell an end nobody chose. The backstop thread is made now and waits: the end
         // only wakes it, leaves the time for the next launch and ends the app, even if the note hangs. Covers go with
         // the app.
-        let ending = RunEnding()
+        let session = SessionEnd()
+        let ending = RunEnding(claimed: claimed?.times ?? 0, sessionEnding: { session.isEnding() })
         self.ending = ending
         #if SAFESIGHTMAC_LAB
         LabEventLog.shared.log(String(format: "lastrun uptime=%.3f ", ProcessInfo.processInfo.systemUptime) + (lastRun?.reportText ?? "-"))
+        if let c = claimed { LabEventLog.shared.log(String(format: "handover claimed from pid %d uptime=%.3f", c.stuckPID, ProcessInfo.processInfo.systemUptime)) }
+        labStallOnRequest()
         #endif
+        let keys = QuitKeyWatch { ending.quitKey() }
+        keys.qKey.store(UInt16(truncatingIfNeeded: e.keyCode), ordering: .relaxed)
+        quitKeys = keys
         let dog = StallWatchdog { ending.stalled() }
+        dog.onSilence = { [weak keys] silent in keys?.mainThreadSilent(silent) }
         dog.start()
         stallWatchdog = dog
         watcher.onCoversShown = { [weak dog] shown in dog?.setCoverShown(shown) }
@@ -97,6 +124,7 @@ final class TestingEditionApp {
         // What was actually drawn, early plans included: the report counts what was on screen.
         watcher.onDrawn = { [weak self] plans in
             self?.stats.recordDrawn(plans.map { .init(display: $0.display.id, whole: $0.wholeDisplay?.rawValue, covers: $0.plainCount, blurs: $0.blurCount) })
+            self?.handoverReady(plans)
         }
         watcher.onWaitingCover = { [weak self] in self?.stats.recordWaitingCover() }
         return true
@@ -123,12 +151,56 @@ final class TestingEditionApp {
         let before = e.state.works
         let moved = e.followLayout()
         let retried = e.retryIfNeeded()
+        if moved || retried { quitKeys?.qKey.store(UInt16(truncatingIfNeeded: e.keyCode), ordering: .relaxed) }
         guard moved || retried || e.state.works != before else { return }
         #if SAFESIGHTMAC_LAB
         LabEventLog.shared.log("shortcut " + shortcutStatus.reportText)
         #endif
         watcher?.notice = .testing(shortcut: shortcutWorks)
         onShortcutChanged?()
+    }
+
+    /// A copy that took over: once a drawing has covered every display macOS lists whole (`Handover.coversEveryDisplay`),
+    /// it is pushed to the screen, and the window server's own list is read until it shows this copy's canvases on
+    /// screen over every listed display (`Handover.canvasesShown`), every `readyPoll` seconds for at most `readyTries`
+    /// reads. After `readyAfter` more (a few frames, for them to reach the glass) the stuck copy is told it may end.
+    /// Until then both copies' covers are up. If the list never shows them, `ready` is still written after the last read:
+    /// the covers are drawn and pushed, and the stuck copy would end 5 s later anyway. If its owner quit during the
+    /// stall, this copy ends instead.
+    static let readyPoll: TimeInterval = 0.02
+    static let readyTries = 50
+    static let readyAfter: TimeInterval = 0.05
+    private func handoverReady(_ plans: [CoverPlan]) {
+        guard let c = claim, Handover.coversEveryDisplay(whole: plans.filter { $0.wholeDisplay != nil }.map(\.display.id),
+                                                         listed: Self.listedDisplays()) else { return }
+        claim = nil
+        CATransaction.flush()
+        confirmShown(c, read: 0)
+    }
+
+    private func confirmShown(_ c: Handover.Claim, read: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.readyPoll) { [weak self] in
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            let shown = Handover.canvasesShown(list, pid: getpid(), level: CoverLevel.canvas,
+                                               displays: Self.listedDisplays().map { CGDisplayBounds($0) })
+            if !shown, read + 1 < Self.readyTries { self?.confirmShown(c, read: read + 1); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.readyAfter) {
+                if c.quitAsked { exit(0) }
+                c.ready()
+                #if SAFESIGHTMAC_LAB
+                LabEventLog.shared.log(String(format: "handover ready shown=%d reads=%d uptime=%.3f", shown ? 1 : 0, read + 1,
+                                              ProcessInfo.processInfo.systemUptime))
+                #endif
+            }
+        }
+    }
+
+    /// The displays macOS lists as active now.
+    private static func listedDisplays() -> [UInt32] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var n: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &n) == .success else { return [] }
+        return Array(ids.prefix(Int(n)))
     }
 
     /// ⌃⌥⌘Q: covers off, and the app ends at once. It does not wait for anything that could be stuck; macOS removes
@@ -142,6 +214,21 @@ final class TestingEditionApp {
     /// The owner is quitting (the menu, the repair card, ⌃⌥⌘Q, Remove, or macOS at log out): the running note is
     /// emptied, so the next launch says nothing about this run. First thing on every way to quit.
     func quitting() { ending?.quitting() }
+
+    #if SAFESIGHTMAC_LAB
+    /// LAB ONLY (never in a release or Testing build): holds the main thread for 30 s when the lab's test script asks
+    /// (a distributed notification), so a live run can time how the app hands over after a stall. Logged first.
+    private var labStallObserver: NSObjectProtocol?
+    private static let labStallRequest = "safesightmac.lab.stall-main-thread"
+    private func labStallOnRequest() {
+        labStallObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(Self.labStallRequest), object: nil, queue: .main) { _ in
+            LabEventLog.shared.log(String(format: "lab stall main thread 30 s uptime=%.3f", ProcessInfo.processInfo.systemUptime))
+            Thread.sleep(forTimeInterval: 30)
+            LabEventLog.shared.log("lab stall over")
+        }
+    }
+    #endif
 
     /// The menu bar item: the icon, the word "Testing", and the edition's line as its tooltip and spoken label.
     func label(_ button: NSStatusBarButton, status: String) {
