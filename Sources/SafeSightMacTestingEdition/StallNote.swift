@@ -369,9 +369,12 @@ public final class RunEnding: @unchecked Sendable {
         let held = notes.mark
         // The running note's lock goes just before the call, once a new copy is really asked for, so it can take the note
         // over (it reads and writes it at launch).
+        // Handing over, or the owner quit while it was being decided: either way the stall's side does not end the app
+        // now (the backstop does, or the quitting path once the notes are emptied; the cap backs both up).
         let handover: (@Sendable () -> Bool)? = sender.map { s -> @Sendable () -> Bool in {
-            s.begin(now: monotonic(), allowed: !down.value.load(ordering: .sequentiallyConsistent) && !sessionEnding(),
-                    handingOver: { held?.release() }) == .handingOver
+            let began = s.begin(now: monotonic(), allowed: !down.value.load(ordering: .sequentiallyConsistent) && !sessionEnding(),
+                                handingOver: { held?.release() })
+            return began == .handingOver || began == .stoodDown
         } }
         let awaitEnd: (@Sendable (UInt64) -> Void)? = sender.map { s -> @Sendable (UInt64) -> Void in { woke in s.awaitEnd(woke: woke, noteWait: after) } }
         if let startThread {

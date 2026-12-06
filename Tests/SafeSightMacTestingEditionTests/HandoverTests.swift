@@ -314,7 +314,7 @@ final class Steps2: @unchecked Sendable {
         let steps = Steps2()
         let r = RunEnding(folder: dir, pid: 42, now: Date(timeIntervalSince1970: TimeInterval(t0)), boot: boot,
                           end: { steps.add("end") }, clock: { 1_795_000_000 }, monotonic: { 100 },
-                          open: { steps.add("open") })
+                          open: { steps.add("open") }, cap: 60)       // the cap far off: only the wait can end it
         let started = Date()
         r.stalled()
         #expect(steps.ended.wait(timeout: .now() + 30) == .success)
@@ -332,7 +332,7 @@ final class Steps2: @unchecked Sendable {
         let steps = Steps2(), stuck = DispatchSemaphore(value: 0)
         defer { stuck.signal() }
         let r = RunEnding(folder: dir, pid: 42, now: Date(timeIntervalSince1970: TimeInterval(t0)), boot: boot,
-                          end: { steps.add("end") }, monotonic: { 100 }, open: { stuck.wait() })
+                          end: { steps.add("end") }, monotonic: { 100 }, open: { stuck.wait() }, cap: 60)
         let started = Date()
         Thread.detachNewThread { r.stalled() }
         #expect(steps.ended.wait(timeout: .now() + 30) == .success)

@@ -178,6 +178,9 @@ final class TestingEditionApp {
     /// during the stall, this copy ends instead. Right after `ready`, ⌃⌥⌘Q is registered again (the stuck copy held it).
     private func takeOver(_ claim: Handover.Claim) {
         let stuck = claim.stuckPID
+        // When the stuck copy started, read now: a pid taken by another process later starts at another time.
+        let stuckStarted = Self.startTime(stuck)
+        let ownID = Bundle.main.bundleIdentifier
         let n = Handover.NewCopy(
             claim: claim,
             listed: { Self.listedDisplays() },
@@ -189,7 +192,7 @@ final class TestingEditionApp {
             flush: { CATransaction.flush() },
             after: { delay, block in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block) },
             now: { ProcessInfo.processInfo.systemUptime },
-            stuckAlive: { Self.stillRunning(stuck) },
+            stuckAlive: { Handover.stuckCopyStillThere(stuck, Self.look(stuck), ownBundleID: ownID, startedAt: stuckStarted) },
             quit: { [weak self] in
                 self?.quitting()
                 exit(0)
@@ -225,19 +228,29 @@ final class TestingEditionApp {
         n.start()
     }
 
-    /// Whether the stuck copy is still running: the kernel still knows its pid (`getpgid` fails with ESRCH once it is
-    /// gone), and the pid is not now another app's. If the kernel gives another error (getpgid(2) lists only ESRCH),
-    /// Launch Services is asked: a pid it does not know as a running app of this session is not the stuck copy. A pid
-    /// the kernel knows counts as running unless Launch Services names another app's bundle for it, so every display
-    /// stays covered while it is unclear.
-    private static func stillRunning(_ pid: pid_t) -> Bool {
+    /// One look at the stuck copy (Handover.stuckCopyStillThere decides): whether the kernel still knows its pid
+    /// (`getpgid` fails with ESRCH once it is gone; getpgid(2) lists no other error), what Launch Services says of it,
+    /// when it started, and which pids own windows on screen.
+    private static func look(_ pid: pid_t) -> Handover.StuckLook {
+        let known = getpgid(pid) != -1
+        let gone = !known && errno == ESRCH
         let app = NSRunningApplication(processIdentifier: pid)
-        if getpgid(pid) == -1 {
-            if errno == ESRCH { return false }
-            return app.map { !$0.isTerminated } ?? false
-        }
-        if let url = app?.bundleURL?.resolvingSymlinksInPath(), url != Bundle.main.bundleURL.resolvingSymlinksInPath() { return false }
-        return true
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        return Handover.StuckLook(kernel: known ? .known : gone ? .gone : .unsure,
+                                  listed: app.map { !$0.isTerminated } ?? false, bundleID: app?.bundleIdentifier,
+                                  startTime: startTime(pid),
+                                  windowOwners: list?.compactMap { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value })
+    }
+
+    /// When the process with this pid started, in microseconds since 1970 (`sysctl` KERN_PROC_PID), or nil.
+    private static func startTime(_ pid: pid_t) -> Int64? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size >= MemoryLayout<kinfo_proc>.stride,
+              info.kp_proc.p_pid == pid else { return nil }
+        let t = info.kp_proc.p_un.__p_starttime
+        return Int64(t.tv_sec) * 1_000_000 + Int64(t.tv_usec)
     }
 
     /// The displays macOS lists as active now.

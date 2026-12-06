@@ -150,3 +150,42 @@ extension Handover {
         }
     }
 }
+
+extension Handover {
+    /// One look at the stuck copy, as the app reads it (tests make it up).
+    public struct StuckLook: Equatable, Sendable {
+        /// What the kernel says of its pid: gone (ESRCH), known, or it would not say.
+        public enum Kernel: Equatable, Sendable { case gone, known, unsure }
+        public var kernel: Kernel
+        /// Launch Services lists a running app with that pid.
+        public var listed: Bool
+        /// The bundle identifier Launch Services gives that pid (nil: none, or not known).
+        public var bundleID: String?
+        /// When the process with that pid started (nil: not known).
+        public var startTime: Int64?
+        /// The pids owning windows on screen now (nil: the window list could not be read).
+        public var windowOwners: [Int32]?
+
+        public init(kernel: Kernel, listed: Bool, bundleID: String?, startTime: Int64?, windowOwners: [Int32]?) {
+            self.kernel = kernel; self.listed = listed; self.bundleID = bundleID; self.startTime = startTime
+            self.windowOwners = windowOwners
+        }
+    }
+
+    /// Whether the stuck copy (`pid`, started at `startedAt` when it was claimed, if known) may still have covers on
+    /// screen. While any on-screen window is its pid's, or the window list cannot be read, yes: the window server takes
+    /// a process's windows off some milliseconds after it ends. Otherwise gone only when the kernel no longer knows the
+    /// pid, the pid's process started at another time, or Launch Services names another app's identifier for it; if
+    /// the kernel will not say, as Launch Services lists it. Anything unclear counts as still there.
+    public static func stuckCopyStillThere(_ pid: Int32, _ look: StuckLook, ownBundleID: String?, startedAt: Int64?) -> Bool {
+        guard let owners = look.windowOwners, !owners.contains(pid) else { return true }
+        switch look.kernel {
+        case .gone: return false
+        case .unsure: return look.listed
+        case .known:
+            if let was = startedAt, let now = look.startTime, now != was { return false }
+            if let id = look.bundleID, let own = ownBundleID, id != own { return false }
+            return true
+        }
+    }
+}

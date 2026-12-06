@@ -752,9 +752,10 @@ final class Later {
         }
     }
 
-    /// The ordering, with real threads: whatever ends the app after a quit during a stall, the notes are already empty
-    /// when it does. The menu's quit: nothing ends the app from the stall's side at all (the app ends itself next). The
-    /// quit key: the end comes after the notes are emptied.
+    /// The ordering, with real threads: after a quit during a stall, the notes are emptied before the stall's side
+    /// ends the app (the 9.5 s cap aside, which ends it whatever is under way). The menu's quit: the stall's side does
+    /// not end the app within the test's half second (the app ends itself next). The quit key: the end comes after the
+    /// notes are emptied.
     @Test func theNotesAreEmptiedBeforeAQuitCanEndTheApp() throws {
         for how in ["menu", "key"] {
             let dir = folder()
@@ -797,5 +798,61 @@ final class Later {
         #expect(!Handover.otherCopyIsEnding([], running: [42]))
         #expect(!Handover.otherCopyIsEnding([.ready(pid: 42)], running: [42]))
         #expect(AppText.testingOtherCopyEnding != AppText.testingAlreadyRunning)
+    }
+
+    // MARK: Whether the stuck copy is still there
+
+    /// Its pid gone but one of its windows still on screen (the window server takes them off a little later): still
+    /// there. An unreadable window list: still there. Gone only once no window of its pid is on screen and the kernel
+    /// no longer knows the pid, or the pid now belongs to a process that started at another time or to another app.
+    @Test func theStuckCopyCountsAsThereWhileAWindowOfItsIsOnScreen() {
+        let own = "org.example.safesightmac.testing"
+        func look(_ k: Handover.StuckLook.Kernel, listed: Bool = true, id: String? = own, start: Int64? = 500,
+                  windows: [Int32]? = [7, 9]) -> Handover.StuckLook {
+            Handover.StuckLook(kernel: k, listed: listed, bundleID: id, startTime: start, windowOwners: windows)
+        }
+        func there(_ l: Handover.StuckLook, startedAt: Int64? = 500) -> Bool {
+            Handover.stuckCopyStillThere(42, l, ownBundleID: own, startedAt: startedAt)
+        }
+        // A window of its own on screen keeps it there, whatever else is said.
+        #expect(there(look(.gone, listed: false, id: nil, start: nil, windows: [7, 42])))
+        #expect(there(look(.known, id: "com.example.other", windows: [42])))
+        #expect(there(look(.known, start: 900, windows: [42])))
+        #expect(there(look(.gone, windows: nil)), "the window list unreadable")
+        // No window of its: the process decides.
+        #expect(!there(look(.gone)))
+        #expect(there(look(.known)))
+        #expect(there(look(.known, id: nil)), "no identifier: still there")
+        #expect(there(look(.known, listed: false, id: nil)))
+        #expect(!there(look(.known, id: "com.example.other")), "another app's identifier")
+        #expect(there(look(.known, id: own)), "the same identifier, wherever the bundle is")
+        #expect(!there(look(.known, start: 900)), "started at another time: another process")
+        #expect(there(look(.known, start: nil)), "start time unknown now")
+        #expect(there(look(.known, start: 900), startedAt: nil), "start time unknown at the claim")
+        #expect(there(look(.unsure)))
+        #expect(!there(look(.unsure, listed: false)))
+        #expect(there(look(.known, windows: [])))
+        #expect(!there(look(.gone, windows: [])))
+    }
+
+    /// The owner quits while the stuck copy writes its `handover` line: no new copy is asked for, the running note's
+    /// lock is kept, a `quit` line follows, and `begin` says it stood down (so the stall's side leaves the end to the
+    /// quitting path).
+    @Test func aQuitWhileTheHandoverLineIsWrittenAsksForNothing() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        final class Box: @unchecked Sendable { var s: Handover.Sender? }
+        let box = Box(), opens = Steps2()
+        let s = try #require(Handover.Sender(folder: dir, pid: 42, boot: boot, now: 1000, open: { opens.add("open") },
+                                             clockNanos: { _ = box.s?.standDown(); return 1 }))
+        box.s = s
+        var released = false
+        #expect(s.begin(now: 1000, allowed: true, handingOver: { released = true }) == .stoodDown)
+        box.s = nil
+        #expect(opens.list.isEmpty && !released)
+        let file = text(dir, Handover.fileName)
+        #expect(file.hasPrefix("handover 42 1000\n") && file.hasSuffix("quit\n"), "\(file)")
+        #expect(Handover.Claim.take(in: dir, running: [42], pid: 43, now: 1001, boot: boot) == nil, "nothing to claim")
+        #expect(Handover.ledger(in: dir, boot: boot) == [1000], "the start still counts")
     }
 }

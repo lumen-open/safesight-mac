@@ -349,7 +349,9 @@ extension Handover {
     /// A write that hangs (a stuck disk) is ended by `StallExit`'s hard cap, which does no I/O.
     public final class Sender: @unchecked Sendable {
         /// What `begin` did.
-        public enum Began: Equatable, Sendable { case handingOver, limitReached, notCounted, notAllowed }
+        /// `stoodDown`: the owner quit while this end was being decided; nothing is asked for, a `quit` line is written,
+        /// and the quitting path, which is under way on another thread, ends the app (the cap backs it up).
+        public enum Began: Equatable, Sendable { case handingOver, limitReached, notCounted, notAllowed, stoodDown }
 
         private let fd: Int32
         /// The ledger's append side (`LedgerAppender`): nothing counts if it could not be read or written at launch.
@@ -438,9 +440,9 @@ extension Handover {
             for i in 0..<earlierCount where earlier[i] > now - HandoverRule.window { recent += 1 }
             let full = recent >= HandoverRule.limit
             let counted = !full && ledger.append(now)
-            if !counted || quitting.load(ordering: .sequentiallyConsistent) {
+            if quitting.load(ordering: .sequentiallyConsistent) { return standingDown() }
+            if !counted {
                 phase.store(3, ordering: .sequentiallyConsistent)
-                if counted { return .notAllowed }
                 let (line, prefix) = full ? (limitLine, limitPrefix) : (nocountLine, nocountPrefix)
                 let n = Self.digits(now, into: line + prefix)
                 _ = write(fd, line, prefix + n)
@@ -449,6 +451,8 @@ extension Handover {
             let n = Self.digits(now, into: handoverLine + handoverPrefix)
             _ = write(fd, handoverLine, handoverPrefix + n)
             callStarted.store(clockNanos(), ordering: .sequentiallyConsistent)
+            // The owner may have quit while the line was written: then no new copy is asked for.
+            if quitting.load(ordering: .sequentiallyConsistent) { return standingDown() }
             phase.store(1, ordering: .sequentiallyConsistent)
             handingOver()
             open()
@@ -457,14 +461,27 @@ extension Handover {
             return .handingOver
         }
 
+        /// `begin` saw the owner quit: nothing more is begun, and a `quit` line goes in again (this end's emptying of the
+        /// file may have come after the one `quit` wrote).
+        private func standingDown() -> Began {
+            phase.store(3, ordering: .sequentiallyConsistent)
+            writeQuit()
+            return .stoodDown
+        }
+
+        /// A `quit` line, from memory on the stack: nothing is made.
+        private func writeQuit() {
+            var q: (UInt8, UInt8, UInt8, UInt8, UInt8) = (0x71, 0x75, 0x69, 0x74, 0x0a)    // "quit\n"
+            _ = withUnsafeBytes(of: &q) { write(fd, $0.baseAddress!, 5) }
+        }
+
         /// The owner quit: a `quit` line, so no new copy goes on, and nothing is begun from now on. Then the caller ends
         /// the app.
         /// The line is written before the flag is set: `awaitEnd` stops answering claims once the flag is set, and a
         /// `begin` still deciding gives up once it sees it (its own emptying of the file can then only erase a `quit`
         /// line that no new copy could ever need, since none was asked for).
         public func quit() {
-            var q: (UInt8, UInt8, UInt8, UInt8, UInt8) = (0x71, 0x75, 0x69, 0x74, 0x0a)    // "quit\n"
-            _ = withUnsafeBytes(of: &q) { write(fd, $0.baseAddress!, 5) }
+            writeQuit()
             quitting.store(true, ordering: .sequentiallyConsistent)
         }
 

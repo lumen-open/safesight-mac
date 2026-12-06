@@ -161,7 +161,7 @@ public enum AppText {
     /// Shown, and this copy quits, when it is opened while another copy is closing after it stopped responding.
     public static let testingOtherCopyEnding = "\(testingName) is closing after it stopped responding. Open it again in a few seconds."
     /// Shown in the menu of a copy that took over while the copy that stopped responding is still running after 15 s.
-    public static let testingWaitingForOldCopy = "The copy that stopped responding hasn't closed yet, so every display stays covered until it does."
+    public static let testingWaitingForOldCopy = "The copy that stopped responding hasn't closed yet, so every display stays covered until it does. To quit, use Quit in this menu: ⌃⌥⌘Q may still belong to the old copy."
     /// Shown in the menu when the last run, itself started again after a stall, ended without being quit.
     public static func testingClosedUnexpectedlyAfterComingBack(since time: String) -> String {
         "Last time, \(testingName) closed without being quit. It had started again by itself after it stopped responding, and had been running since \(time); its covers came down when it closed."
