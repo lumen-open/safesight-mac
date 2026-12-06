@@ -7,4 +7,6 @@ import Testing
     #expect(TestingIdentifiers.watchdogQueue == "safesightmac.testing.watchdog")
     #expect(TestingIdentifiers.stallNoteFile == "ended-itself.txt")
     #expect(StallNote.fileName == TestingIdentifiers.stallNoteFile)
+    #expect(TestingIdentifiers.runningFile == "running.txt")
+    #expect(StallNote.runningFileName == TestingIdentifiers.runningFile)
 }
