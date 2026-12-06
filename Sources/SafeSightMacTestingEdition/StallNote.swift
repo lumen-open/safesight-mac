@@ -121,6 +121,15 @@ public enum StallNote {
         return fd >= 0 ? fd : nil
     }
 
+    /// Empties the running note without taking its lock: a new copy that claimed a handover and then saw that the owner
+    /// quit during the stall (`quit`), before it took the note over. The owner chose this end.
+    public static func clearRunning(in folder: URL = folder()) {
+        let fd = Darwin.open(folder.appendingPathComponent(runningFileName).path, O_WRONLY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        _ = ftruncate(fd, 0)
+        close(fd)
+    }
+
     /// What the last run left in the running note, read from the locked file.
     static func readRunning(_ fd: Int32, now: Date) -> Running? {
         var data = [UInt8](repeating: 0, count: 512)
@@ -208,7 +217,7 @@ public enum LastRun: Equatable, Sendable {
             return "stopped responding at \(iso.string(from: at)) and started again by itself, covers kept up (\(times) in \(minutes) minutes)"
         case let .endedItself(at, since, tried):
             return "ended itself at \(iso.string(from: at)) after it stopped responding"
-                + (tried ? "; starting again did not finish in time" : "")
+                + (tried ? "; no new copy was ready in time" : "")
                 + (since.map { " (running since \(iso.string(from: $0)))" } ?? "")
         case let .stayedClosed(at, times):
             return "stopped responding at \(iso.string(from: at)) and stayed closed after starting again \(times) times in \(minutes) minutes"
@@ -229,16 +238,27 @@ public final class StallExit: @unchecked Sendable {
     /// Long enough for a note to reach a slow disk, short enough that a stuck write does not hold the end up for long.
     /// The covers stay up meanwhile.
     public static let backstop: TimeInterval = 2
+    /// However the end goes, the app has ended this long after it began: the handover's own waits come to under 9 s at
+    /// most (`backstop`, then `HandoverRule.callWait` and `readyWait`), and anything that hangs on the disk is ended here.
+    public static let hardCap: TimeInterval = 9.5
+    /// The quit key during a stall ends the app this long after it was seen, whatever its writes do.
+    public static let quitCap: TimeInterval = 0.3
     private let gate = DispatchSemaphore(value: 0)
+    /// The cap's thread: made at launch, it waits; once woken it does no I/O at all, only looks at the clock.
+    private let capGate = DispatchSemaphore(value: 0)
+    private let capArmed = Atomic<Bool>(false)
+    private let capDeadline = Atomic<UInt64>(UInt64.max)
+    private let cap: TimeInterval
     private let leave: @Sendable () -> Void
     private let exit: @Sendable () -> Void
     private let finished = Atomic<Bool>(false)
     private let begun = Atomic<Bool>(false)
     private let handover: (@Sendable () -> Bool)?
 
-    /// `exit` ends the app; it runs once. `startThread` starts a thread running its block (a
-    /// stand-in in tests); it is used here, at launch, only.
+    /// `exit` ends the app; it runs once, and must do no I/O. `startThread` starts a thread running its block (a
+    /// stand-in in tests); it is used here, at launch, only: first for the cap's thread, then for the backstop's.
     public init(leave: @escaping @Sendable () -> Void, exit: @escaping @Sendable () -> Void, after: TimeInterval = backstop,
+                cap: TimeInterval = hardCap,
                 handover: (@Sendable () -> Bool)? = nil, awaitEnd: (@Sendable (_ woke: UInt64) -> Void)? = nil,
                 startThread: (@escaping @Sendable () -> Void) -> Void = { block in
                     let t = Thread(block: block)
@@ -248,8 +268,14 @@ public final class StallExit: @unchecked Sendable {
         self.leave = leave
         self.exit = exit
         self.handover = handover
-        let gate = gate
+        self.cap = cap
+        let gate = gate, capGate = capGate
         let micros = useconds_t(max(0, after) * 1_000_000)
+        startThread { [self] in
+            capGate.wait()
+            while Monotonic.nanos() < self.capDeadline.load(ordering: .sequentiallyConsistent) { usleep(5_000) }
+            finish()
+        }
         startThread { [self] in
             gate.wait()
             if let awaitEnd { awaitEnd(Monotonic.nanos()) } else { usleep(micros) }
@@ -261,6 +287,7 @@ public final class StallExit: @unchecked Sendable {
     /// Once only; later calls (the watchdog looks again every second) do nothing.
     public func end() {
         guard !begun.exchange(true, ordering: .sequentiallyConsistent) else { return }
+        endWithin(cap)
         gate.signal()
         leave()
         if let handover, handover() { return }
@@ -269,6 +296,19 @@ public final class StallExit: @unchecked Sendable {
 
     /// Ends the app now, whatever is under way (the quit key during a stall).
     public func endNow() { finish() }
+
+    /// The app ends no later than `seconds` from now: the cap's thread is woken (if it was not already) with the
+    /// earlier of its deadlines. Any thread; makes nothing.
+    public func endWithin(_ seconds: TimeInterval) {
+        let due = Monotonic.nanos() + UInt64(max(0, seconds) * 1_000_000_000)
+        var current = capDeadline.load(ordering: .sequentiallyConsistent)
+        while due < current {
+            let (done, now) = capDeadline.compareExchange(expected: current, desired: due, ordering: .sequentiallyConsistent)
+            if done { break }
+            current = now
+        }
+        if !capArmed.exchange(true, ordering: .sequentiallyConsistent) { capGate.signal() }
+    }
 
     private func finish() {
         guard !finished.exchange(true, ordering: .sequentiallyConsistent) else { return }
@@ -284,7 +324,7 @@ final class QuitFlag: Sendable { let value = Atomic<Bool>(false) }
 /// stall (QuitKeyWatch).
 public final class RunEnding: @unchecked Sendable {
     /// How the last run ended, when its owner did not quit it; for a copy that took over, that it came back.
-    public let lastRun: LastRun?
+    public private(set) var lastRun: LastRun?
     private let mark: StallNote.Running.Mark?
     private let pen: StallNote.Pen?
     private let sender: Handover.Sender?
@@ -304,6 +344,7 @@ public final class RunEnding: @unchecked Sendable {
                 leave: (@Sendable (StallNote.Pen?, Int) -> Void)? = nil,
                 open: @escaping @Sendable () -> Void = Handover.openNewCopy,
                 after: TimeInterval = StallExit.backstop,
+                cap: TimeInterval = StallExit.hardCap,
                 startThread: ((@escaping @Sendable () -> Void) -> Void)? = nil) {
         // Read before anything is written again; then this run's notes (StallNote.atLaunch).
         let notes = StallNote.atLaunch(cameBack: claimed, pid: pid, in: folder, now: now)
@@ -311,22 +352,24 @@ public final class RunEnding: @unchecked Sendable {
         mark = notes.mark
         let pen = notes.pen
         self.pen = pen
-        let sender = Handover.Sender(folder: folder, pid: pid, ledger: Handover.ledger(in: folder, boot: boot), open: open)
+        let sender = Handover.Sender(folder: folder, pid: pid, boot: boot, now: monotonic(), open: open)
         self.sender = sender
         let jot = leave ?? { pen, t in pen?.leave(at: t) }
         let leaveNote: @Sendable () -> Void = { jot(pen, clock()) }
         let down = stoodDown
         let held = notes.mark
-        // The running note's lock goes first, so a new copy can take the note over (it reads and writes it at launch).
+        // The running note's lock goes just before the call, once a new copy is really asked for, so it can take the note
+        // over (it reads and writes it at launch).
         let handover: (@Sendable () -> Bool)? = sender.map { s -> @Sendable () -> Bool in {
-            held?.release()
-            return s.begin(now: monotonic(), allowed: !down.value.load(ordering: .sequentiallyConsistent) && !sessionEnding()) == .handingOver
+            s.begin(now: monotonic(), allowed: !down.value.load(ordering: .sequentiallyConsistent) && !sessionEnding(),
+                    handingOver: { held?.release() }) == .handingOver
         } }
         let awaitEnd: (@Sendable (UInt64) -> Void)? = sender.map { s -> @Sendable (UInt64) -> Void in { woke in s.awaitEnd(woke: woke, noteWait: after) } }
         if let startThread {
-            ending = StallExit(leave: leaveNote, exit: end, after: after, handover: handover, awaitEnd: awaitEnd, startThread: startThread)
+            ending = StallExit(leave: leaveNote, exit: end, after: after, cap: cap, handover: handover, awaitEnd: awaitEnd,
+                               startThread: startThread)
         } else {
-            ending = StallExit(leave: leaveNote, exit: end, after: after, handover: handover, awaitEnd: awaitEnd)
+            ending = StallExit(leave: leaveNote, exit: end, after: after, cap: cap, handover: handover, awaitEnd: awaitEnd)
         }
     }
 
@@ -334,20 +377,32 @@ public final class RunEnding: @unchecked Sendable {
     /// or the app ended. Watchdog thread; makes nothing but what Launch Services makes, and takes no lock of the app's.
     public func stalled() { ending.end() }
 
-    /// The owner is quitting: from now on a stall ends the app without a new copy, and the running note is emptied, so
-    /// the next launch says nothing about this run. Any thread.
+    /// The owner is quitting: from now on a stall ends the app without a new copy, and the next launch says nothing
+    /// about this run. Any thread. Before a stall's end began, the running note is emptied. Once one has (the main
+    /// thread came back during the handover): a `quit` line, so a new copy that claimed it ends and none can claim it
+    /// any more, and the stall note is emptied; the running note is emptied only if no new copy claimed the handover,
+    /// since one that did has taken the note over (it empties it when it sees `quit`).
     public func quitting() {
         stoodDown.value.store(true, ordering: .sequentiallyConsistent)
-        mark?.clear()
+        guard let s = sender, s.standDown() else { mark?.clear(); return }
+        pen?.clear()
+        if !s.claimed { mark?.clear() }
     }
 
-    /// ⌃⌥⌘Q while the main thread is stuck: a quit like any other, and no new copy goes on (a `quit` line); the stall
-    /// note is emptied, as the owner chose this end. Then the app ends at once. Any thread but the main one.
+    /// ⌃⌥⌘Q while the main thread is stuck: a quit like any other (`quitting`); the stall note is emptied, as the owner
+    /// chose this end. The app ends `StallExit.quitCap` after this at the latest, even if a write hangs, and at once
+    /// after the writes. Any thread but the main one.
     public func quitKey() {
+        ending.endWithin(StallExit.quitCap)
         quitting()
         pen?.clear()
-        sender?.quit()
         ending.endNow()
+    }
+
+    /// The copy that took over found the stuck copy already ended when it said it was ready (its covers came down before
+    /// these were up): the next launch's words, and this run's, say it did not keep them up. Main thread.
+    public func cameBackLate() {
+        if case let .cameBack(at, _)? = lastRun { lastRun = .endedItself(at: at, since: nil, tried: true) }
     }
 
     /// Tests only: as if this run's process ended (its running note closed, which lets the note's lock go).

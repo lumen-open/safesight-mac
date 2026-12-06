@@ -333,7 +333,7 @@ import SafeSightMacCore
         var made: Int { lock.withLock { threads } }
     }
 
-    // The backstop's thread is made at launch; the end makes none. A note that never finishes being written does not
+    // The backstop's and the cap's threads are made at launch; the end makes none. A note that never finishes being written does not
     // stop the end: the backstop, already waiting, ends the app after the default delay (two seconds; the covers stay up
     // meanwhile).
     @Test func theEndMakesNothingAndANoteThatHangsDoesNotStopIt() {
@@ -343,11 +343,11 @@ import SafeSightMacCore
             steps.madeThread()
             let t = Thread(block: block); t.start()
         })
-        #expect(steps.made == 1, "made at launch")
+        #expect(steps.made == 2, "made at launch")
         // On a thread of its own, as on the watchdog's queue: a shared queue busy with other tests could start it late.
         Thread { ending.end() }.start()
         #expect(steps.ended.wait(timeout: .now() + 5) == .success, "ended although the note hung")
-        #expect(steps.made == 1, "no thread made at the end")
+        #expect(steps.made == 2, "no thread made at the end")
         stuck.signal()
     }
 

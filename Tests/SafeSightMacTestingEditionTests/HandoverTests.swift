@@ -70,6 +70,7 @@ final class Steps2: @unchecked Sendable {
             r.stalled()
             #expect(!steps.list.contains("open"))
             #expect(text(dir, Handover.fileName) == "limit 42 1300\n")
+            r.processEnded()
         }
     }
 
@@ -79,34 +80,41 @@ final class Steps2: @unchecked Sendable {
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
         let steps = Steps2()
-        let s = try #require(Handover.Sender(folder: dir, pid: 77, ledger: [900], open: { steps.add("open") }))
-        #expect(s.begin(now: 1000, allowed: true) == .handingOver)
-        #expect(steps.list == ["open"])
+        try put(dir, Handover.ledgerName, RestartLedger.text(boot: boot, times: [900]))
+        let s = try #require(Handover.Sender(folder: dir, pid: 77, boot: boot, now: 990, open: { steps.add("open") }))
+        #expect(s.begin(now: 1000, allowed: true, handingOver: { steps.add("release") }) == .handingOver)
+        #expect(steps.list == ["release", "open"])
         #expect(text(dir, Handover.fileName) == "handover 77 1000\n")
-        // The next stall's end starts the file afresh.
-        #expect(s.begin(now: 1010, allowed: true) == .handingOver)
-        #expect(text(dir, Handover.fileName) == "handover 77 1010\n")
+        #expect(text(dir, Handover.ledgerName) == "boot \(boot)\n900\n1000\n", "its own start counted before it asked")
+        #expect(s.begin(now: 1010, allowed: true) == .notAllowed, "once only")
+        // The next copy's stall starts the file afresh.
+        let t = try #require(Handover.Sender(folder: dir, pid: 78, boot: boot, now: 1005, open: { steps.add("open") }))
+        #expect(t.begin(now: 1010, allowed: true) == .handingOver)
+        #expect(text(dir, Handover.fileName) == "handover 78 1010\n")
     }
 
     @Test func atTheLimitItSaysSoAndAsksForNothing() throws {
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
         let steps = Steps2()
-        let s = try #require(Handover.Sender(folder: dir, pid: 77, ledger: [700, 800, 900], open: { steps.add("open") }))
-        #expect(s.begin(now: 1000, allowed: true) == .limitReached)
-        #expect(steps.list.isEmpty)
+        try put(dir, Handover.ledgerName, RestartLedger.text(boot: boot, times: [700, 800, 900]))
+        let s = try #require(Handover.Sender(folder: dir, pid: 77, boot: boot, now: 950, open: { steps.add("open") }))
+        #expect(s.begin(now: 1000, allowed: true, handingOver: { steps.add("release") }) == .limitReached)
+        #expect(steps.list.isEmpty, "nothing asked for, and the running note's lock kept")
         #expect(text(dir, Handover.fileName) == "limit 77 1000\n")
+        #expect(Handover.ledger(in: dir, boot: boot) == [700, 800, 900], "nothing more counted")
     }
 
     @Test func notAllowedItWritesNothing() throws {
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
         let steps = Steps2()
-        let s = try #require(Handover.Sender(folder: dir, pid: 77, ledger: [], open: { steps.add("open") }))
+        let s = try #require(Handover.Sender(folder: dir, pid: 77, boot: boot, now: 1000, open: { steps.add("open") }))
         #expect(s.begin(now: 1000, allowed: false) == .notAllowed)
         #expect(steps.list.isEmpty && text(dir, Handover.fileName).isEmpty)
+        #expect(Handover.ledger(in: dir, boot: boot).isEmpty, "nothing counted")
         // After the quit key, nothing is begun even if asked: the sender itself remembers.
-        let q = try #require(Handover.Sender(folder: dir, pid: 78, ledger: [], open: { steps.add("open") }))
+        let q = try #require(Handover.Sender(folder: dir, pid: 78, boot: boot, now: 1000, open: { steps.add("open") }))
         q.quit()
         #expect(q.begin(now: 1000, allowed: true) == .notAllowed)
         #expect(steps.list.isEmpty && text(dir, Handover.fileName) == "quit\n")
@@ -125,7 +133,11 @@ final class Steps2: @unchecked Sendable {
         #expect(scan("claim 8 0123456789ABCDEF\n").token == nil, "not a token")
         #expect(scan("claim 8 short\n").token == nil)
         #expect(scan("claim 8 \(tok)\nclaim 9 fedcba9876543210\n").token == tok, "the first claim only")
-        #expect(scan("ready 8\n").ready && !scan("ready 8").ready)
+        #expect(scan("claim 8 \(tok)\nready 8\n").ready && !scan("claim 8 \(tok)\nready 8").ready)
+        #expect(!scan("claim 8 \(tok)\nready 9\n").ready, "a ready from another pid")
+        #expect(!scan("claim 80 \(tok)\nready 8\n").ready && !scan("claim 8 \(tok)\nready 80\n").ready)
+        #expect(!scan("ready 8\nclaim 8 \(tok)\n").ready, "a ready before the claim")
+        #expect(!scan("ready 8\n").ready, "no claim")
         #expect(scan("quit\n").quit && !scan("quitting\n").quit)
         var digits = [UInt8](repeating: 0, count: 32)
         for v in [0, 7, 1_795_000_000] {
@@ -205,18 +217,21 @@ final class Steps2: @unchecked Sendable {
     @Test func aClaimNeedsAFreshHandoverFromALiveCopy() throws {
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fresh = [HandoverLine.handover(pid: 42, at: 1000)]
-        #expect(Handover.mayClaim(fresh, running: [42], ledger: [], now: 1005) == 42)
-        #expect(Handover.mayClaim(fresh, running: [41], ledger: [], now: 1005) == nil, "not a running copy")
-        #expect(Handover.mayClaim(fresh, running: [42], ledger: [], now: 1000 + HandoverRule.fresh + 1) == nil, "stale")
-        #expect(Handover.mayClaim(fresh, running: [42], ledger: [], now: 990) == nil, "from the future")
-        #expect(Handover.mayClaim(fresh + [.claim(pid: 50, token: "0123456789abcdef")], running: [42], ledger: [], now: 1005) == nil, "taken")
-        #expect(Handover.mayClaim(fresh + [.quit], running: [42], ledger: [], now: 1005) == nil)
-        #expect(Handover.mayClaim([.limit(pid: 42, at: 1000)], running: [42], ledger: [], now: 1005) == nil)
-        #expect(Handover.mayClaim(fresh, running: [42], ledger: [500, 600, 700], now: 1005) == nil, "the limit, on disk")
-        #expect(Handover.mayClaim([], running: [42], ledger: [], now: 1005) == nil)
+        let fresh = [HandoverLine.handover(pid: 42, at: 1000)], counted = [1000]
+        #expect(Handover.mayClaim(fresh, running: [42], ledger: counted, now: 1005) == 42)
+        #expect(Handover.mayClaim(fresh, running: [41], ledger: counted, now: 1005) == nil, "not a running copy")
+        #expect(Handover.mayClaim(fresh, running: [42], ledger: counted, now: 1000 + HandoverRule.fresh + 1) == nil, "stale")
+        #expect(Handover.mayClaim(fresh, running: [42], ledger: counted, now: 990) == nil, "from the future")
+        #expect(Handover.mayClaim(fresh + [.claim(pid: 50, token: "0123456789abcdef")], running: [42], ledger: counted, now: 1005) == nil, "taken")
+        #expect(Handover.mayClaim(fresh + [.quit], running: [42], ledger: counted, now: 1005) == nil)
+        #expect(Handover.mayClaim([.limit(pid: 42, at: 1000)], running: [42], ledger: counted, now: 1005) == nil)
+        #expect(Handover.mayClaim(fresh, running: [42], ledger: [600, 700, 800], now: 1005) == 42, "the third in the window")
+        #expect(Handover.mayClaim(fresh, running: [42], ledger: [500, 600, 700, 1000], now: 1005) == nil, "past the limit, on disk")
+        #expect(Handover.mayClaim(fresh, running: [42], ledger: [], now: 1005) == nil, "this start not counted")
+        #expect(Handover.mayClaim([], running: [42], ledger: counted, now: 1005) == nil)
         // Two new copies at once: the first takes it, the second finds it taken.
         try put(dir, Handover.fileName, "handover 42 1000\n")
+        try put(dir, Handover.ledgerName, RestartLedger.text(boot: boot, times: [1000]))
         let a = Handover.Claim.take(in: dir, running: [42], pid: 50, now: 1002, boot: boot)
         let b = Handover.Claim.take(in: dir, running: [42], pid: 51, now: 1002, boot: boot)
         #expect(a != nil && b == nil)
@@ -228,6 +243,8 @@ final class Steps2: @unchecked Sendable {
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
         try put(dir, Handover.fileName, "handover 42 1000\n")
+        #expect(Handover.Claim.take(in: dir, running: [42], pid: 50, now: 1001, boot: boot) == nil, "no ledger: this start was never counted")
+        try put(dir, Handover.ledgerName, RestartLedger.text(boot: boot, times: [1000]))
         let c = try #require(Handover.Claim.take(in: dir, running: [42], pid: 50, now: 1001, boot: boot))
         #expect(c.awaitGo(timeout: 0.3) == nil, "no stuck copy answers")
         // A forged "go" for another token, or one written before the claim, does not count either.
@@ -235,32 +252,49 @@ final class Steps2: @unchecked Sendable {
         #expect(Handover.Claim.take(in: dir, running: [42], pid: 51, now: 1001, boot: boot) == nil, "not a lone handover line")
         // And a forged ledger cannot be used to start a loop: past the limit nothing is claimed at all.
         try put(dir, Handover.fileName, "handover 42 1000\n")
-        try put(dir, Handover.ledgerName, RestartLedger.text(boot: boot, times: [990, 995, 999]))
+        try put(dir, Handover.ledgerName, RestartLedger.text(boot: boot, times: [990, 995, 999, 1000]))
         #expect(Handover.Claim.take(in: dir, running: [42], pid: 52, now: 1001, boot: boot) == nil)
+        try put(dir, Handover.ledgerName, "boot \(boot)\nnot a time\n")
+        #expect(Handover.Claim.take(in: dir, running: [42], pid: 53, now: 1001, boot: boot) == nil, "unreadable counts as full")
     }
 
     // MARK: 5. The limit on disk, with every copy stalling
 
-    /// Every copy stalls the moment it starts, and each stuck copy's own memory is out of date (it read the ledger when
-    /// it started): still only `limit` new copies take over in the window, because each claim reads the ledger on disk.
+    /// Every copy stalls the moment it starts: each stuck copy counts its own start on disk before it asks for the next,
+    /// so only `limit` new copies are asked for in the window, and the next stall says `limit`.
     @Test func theLimitHoldsWhenEveryCopyStalls() throws {
         let dir = folder()
         defer { try? FileManager.default.removeItem(at: dir) }
-        var taken = 0
+        var taken = 0, asked = 0
         var pid: Int32 = 100
         for k in 0..<6 {
             let now = 2000 + k * 10
-            let s = try #require(Handover.Sender(folder: dir, pid: pid, ledger: [], open: {}))   // memory says none
-            #expect(s.begin(now: now, allowed: true) == .handingOver)
+            let s = try #require(Handover.Sender(folder: dir, pid: pid, boot: boot, now: now))
+            if s.begin(now: now, allowed: true) == .handingOver { asked += 1 }
             if Handover.Claim.take(in: dir, running: [pid], pid: pid + 1, now: now + 1, boot: boot) != nil { taken += 1 }
             pid += 1
         }
-        #expect(taken == HandoverRule.limit)
+        #expect(asked == HandoverRule.limit && taken == HandoverRule.limit)
         #expect(Handover.ledger(in: dir, boot: boot).count == HandoverRule.limit)
+        #expect(text(dir, Handover.fileName).hasPrefix("limit "))
         // Ten minutes later one more may take over.
-        let s = try #require(Handover.Sender(folder: dir, pid: pid, ledger: [], open: {}))
-        _ = s.begin(now: 2000 + 700, allowed: true)
+        let s = try #require(Handover.Sender(folder: dir, pid: pid, boot: boot, now: 2700))
+        #expect(s.begin(now: 2700, allowed: true) == .handingOver)
         #expect(Handover.Claim.take(in: dir, running: [pid], pid: pid + 1, now: 2701, boot: boot) != nil)
+    }
+
+    /// A stuck copy whose memory of the ledger is out of date (entries added on disk since its launch) still asks, but
+    /// the claim reads the ledger on disk and is refused past the limit.
+    @Test func aClaimReadsTheLedgerOnDisk() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let s = try #require(Handover.Sender(folder: dir, pid: 100, boot: boot, now: 2000))
+        let fd = open(dir.appendingPathComponent(Handover.ledgerName).path, O_WRONLY | O_APPEND)
+        for t in [1990, 1995, 1999] { _ = Array("\(t)\n".utf8).withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) } }
+        close(fd)
+        #expect(s.begin(now: 2000, allowed: true) == .handingOver)
+        #expect(Handover.ledger(in: dir, boot: boot).count == 4)
+        #expect(Handover.Claim.take(in: dir, running: [100], pid: 101, now: 2001, boot: boot) == nil)
     }
 
     // MARK: 3. The fallbacks: today's end, said at the next launch
@@ -326,6 +360,10 @@ final class Steps2: @unchecked Sendable {
         #expect(steps.ended.wait(timeout: .now() + 2) == .success)
         #expect(c.awaitGo(timeout: 1) == .quit || c.quitAsked)
         #expect(c.quitAsked)
+        // A new copy had claimed it, so the stuck copy left the running note to it; the new copy empties it on `quit`.
+        #expect(text(dir, StallNote.runningFileName).hasPrefix("running 42 "))
+        StallNote.clearRunning(in: dir)
+        r.processEnded()
         let next = RunEnding(folder: dir, pid: 44, now: Date(timeIntervalSince1970: TimeInterval(t0 + 60)), boot: boot,
                              end: {}, open: {}, startThread: { _ in })
         #expect(next.lastRun == nil, "its owner chose this end: nothing to say")
@@ -414,7 +452,7 @@ final class Steps2: @unchecked Sendable {
         #expect(LastRun.closedUnexpectedly(since: at, cameBack: 1).menuText(f) ==
                 "Last time, SafeSight Mac Testing closed without being quit. It had started again by itself after it stopped responding, and had been running since 14:02; its covers came down when it closed.")
         #expect(LastRun.endedItself(at: at, since: nil, tried: true).menuText(f) ==
-                "Last time, SafeSight Mac Testing stopped responding at 14:02. It tried to start again by itself but couldn't, so it closed, and its covers came down then.")
+                "Last time, SafeSight Mac Testing stopped responding at 14:02. It asked to start again by itself, but no new copy was ready in time, so it closed, and its covers came down then.")
         let iso = ISO8601DateFormatter().string(from: at)
         #expect(LastRun.cameBack(at: at, times: 2).reportText == "stopped responding at \(iso) and started again by itself, covers kept up (2 in 10 minutes)")
         #expect(LastRun.closedUnexpectedly(since: at, cameBack: 1).reportText == "closed without being quit (running since \(iso), after starting again by itself)")

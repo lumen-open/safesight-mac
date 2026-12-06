@@ -144,9 +144,10 @@ public enum AppText {
     public static func testingCameBack(at time: String) -> String {
         "At \(time), \(testingName) stopped responding, so it started again by itself. Its covers stayed up while it did."
     }
-    /// Shown in the menu when the last run stopped responding, asked to start again, and that did not finish in time.
+    /// Shown in the menu when the last run stopped responding and asked to start again, and no new copy was ready before it
+    /// closed (none came, or one came too late to keep the covers up).
     public static func testingEndedItselfTried(at time: String) -> String {
-        "Last time, \(testingName) stopped responding at \(time). It tried to start again by itself but couldn't, so it closed, and its covers came down then."
+        "Last time, \(testingName) stopped responding at \(time). It asked to start again by itself, but no new copy was ready in time, so it closed, and its covers came down then."
     }
     /// Shown in the menu when the last run stopped responding once too often to start again.
     public static func testingStayedClosed(at time: String, times: Int, minutes: Int) -> String {

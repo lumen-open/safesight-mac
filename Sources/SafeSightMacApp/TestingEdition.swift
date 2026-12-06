@@ -39,8 +39,8 @@ final class TestingEditionApp {
     private var ending: RunEnding?
     /// How the last run ended, when its owner did not quit it: read once at launch from the notes it left (StallNote).
     private var lastRun: LastRun? { ending?.lastRun }
-    /// This copy's claim on a stuck copy's handover, until it has said its covers are on screen.
-    private var claim: Handover.Claim?
+    /// This copy's side of a handover from a stuck copy, until it has said its covers are on screen.
+    private var newCopy: Handover.NewCopy?
     private var quitKeys: QuitKeyWatch?
 
     var shortcutWorks: Bool { emergency?.state.works ?? false }
@@ -63,7 +63,9 @@ final class TestingEditionApp {
             if let c = Handover.Claim.take(in: StallNote.folder(), running: others) {
                 switch c.awaitGo() {
                 case .go?: claimed = c
-                case .quit?: exit(0)                 // its owner quit during the stall: nothing more
+                case .quit?:                         // its owner quit during the stall: nothing more to say, or do
+                    StallNote.clearRunning()
+                    exit(0)
                 default: break
                 }
             }
@@ -72,7 +74,6 @@ final class TestingEditionApp {
                 return false
             }
         }
-        claim = claimed
         self.watcher = watcher
         // The way out that needs nothing else: registered first, before anything can be covered.
         let e = EmergencyQuit { [weak self] in MainActor.assumeIsolated { self?.quitNow() } }
@@ -102,6 +103,7 @@ final class TestingEditionApp {
         let session = SessionEnd()
         let ending = RunEnding(claimed: claimed?.times ?? 0, sessionEnding: { session.isEnding() })
         self.ending = ending
+        if let c = claimed { takeOver(c) }
         #if SAFESIGHTMAC_LAB
         LabEventLog.shared.log(String(format: "lastrun uptime=%.3f ", ProcessInfo.processInfo.systemUptime) + (lastRun?.reportText ?? "-"))
         if let c = claimed { LabEventLog.shared.log(String(format: "handover claimed from pid %d uptime=%.3f", c.stuckPID, ProcessInfo.processInfo.systemUptime)) }
@@ -124,7 +126,7 @@ final class TestingEditionApp {
         // What was actually drawn, early plans included: the report counts what was on screen.
         watcher.onDrawn = { [weak self] plans in
             self?.stats.recordDrawn(plans.map { .init(display: $0.display.id, whole: $0.wholeDisplay?.rawValue, covers: $0.plainCount, blurs: $0.blurCount) })
-            self?.handoverReady(plans)
+            self?.newCopy?.drawn(whole: plans.filter { $0.wholeDisplay != nil }.map(\.display.id))
         }
         watcher.onWaitingCover = { [weak self] in self?.stats.recordWaitingCover() }
         return true
@@ -160,39 +162,41 @@ final class TestingEditionApp {
         onShortcutChanged?()
     }
 
-    /// A copy that took over: once a drawing has covered every display macOS lists whole (`Handover.coversEveryDisplay`),
-    /// it is pushed to the screen, and the window server's own list is read until it shows this copy's canvases on
-    /// screen over every listed display (`Handover.canvasesShown`), every `readyPoll` seconds for at most `readyTries`
-    /// reads. After `readyAfter` more (a few frames, for them to reach the glass) the stuck copy is told it may end.
-    /// Until then both copies' covers are up. If the list never shows them, `ready` is still written after the last read:
-    /// the covers are drawn and pushed, and the stuck copy would end 5 s later anyway. If its owner quit during the
-    /// stall, this copy ends instead.
-    static let readyPoll: TimeInterval = 0.02
-    static let readyTries = 50
-    static let readyAfter: TimeInterval = 0.05
-    private func handoverReady(_ plans: [CoverPlan]) {
-        guard let c = claim, Handover.coversEveryDisplay(whole: plans.filter { $0.wholeDisplay != nil }.map(\.display.id),
-                                                         listed: Self.listedDisplays()) else { return }
-        claim = nil
-        CATransaction.flush()
-        confirmShown(c, read: 0)
-    }
-
-    private func confirmShown(_ c: Handover.Claim, read: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.readyPoll) { [weak self] in
-            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-            let shown = Handover.canvasesShown(list, pid: getpid(), level: CoverLevel.canvas,
-                                               displays: Self.listedDisplays().map { CGDisplayBounds($0) })
-            if !shown, read + 1 < Self.readyTries { self?.confirmShown(c, read: read + 1); return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.readyAfter) {
-                if c.quitAsked { exit(0) }
-                c.ready()
+    /// A copy that took over (`Handover.NewCopy`): once a drawing has covered every display macOS lists whole, it is
+    /// pushed to the screen, and the window server's own list is read until it shows this copy's canvases on screen over
+    /// every listed display; a few frames later the stuck copy is told it may end. Until then both copies' covers are
+    /// up. If the list never shows them, nothing is said, and the stuck copy ends by its own wait. If its owner quit
+    /// during the stall, this copy ends instead. Right after `ready`, ⌃⌥⌘Q is registered again (the stuck copy held it).
+    private func takeOver(_ claim: Handover.Claim) {
+        let stuck = claim.stuckPID
+        let n = Handover.NewCopy(
+            claim: claim,
+            listed: { Self.listedDisplays() },
+            shown: {
+                let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+                return Handover.canvasesShown(list, pid: getpid(), level: CoverLevel.canvas,
+                                              displays: Self.listedDisplays().map { CGDisplayBounds($0) })
+            },
+            flush: { CATransaction.flush() },
+            after: { delay, block in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block) },
+            now: { ProcessInfo.processInfo.systemUptime },
+            stuckAlive: { NSRunningApplication(processIdentifier: stuck).map { !$0.isTerminated } ?? false },
+            quit: { [weak self] in
+                self?.quitting()
+                exit(0)
+            },
+            onReady: { [weak self] late, reads in
+                if late { self?.ending?.cameBackLate() }
                 #if SAFESIGHTMAC_LAB
-                LabEventLog.shared.log(String(format: "handover ready shown=%d reads=%d uptime=%.3f", shown ? 1 : 0, read + 1,
+                LabEventLog.shared.log(String(format: "handover ready late=%d reads=%d uptime=%.3f", late ? 1 : 0, reads,
                                               ProcessInfo.processInfo.systemUptime))
                 #endif
-            }
-        }
+                for delay in [0.1, 0.3, 1.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.followLayout() }
+                }
+            })
+        newCopy = n
+        n.start()
     }
 
     /// The displays macOS lists as active now.
